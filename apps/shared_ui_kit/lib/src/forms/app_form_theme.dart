@@ -149,6 +149,17 @@ ThemeData appFormTheme(BuildContext context) {
     switchTheme: SwitchThemeData(
       trackOutlineColor: WidgetStatePropertyAll<Color>(colors.outlineVariant),
     ),
+    // One scrollbar for every scrollable in a form, field, dialog or sheet:
+    // the app's 3px corner (not a pill) and flush to the content edge (no
+    // inset), so a multi-line field's scrollbar sits against its border.
+    scrollbarTheme: ScrollbarThemeData(
+      radius: const Radius.circular(AppRadii.value),
+      crossAxisMargin: 0,
+      mainAxisMargin: 0,
+      thumbColor: WidgetStatePropertyAll<Color>(
+        colors.onSurfaceVariant.withValues(alpha: 0.4),
+      ),
+    ),
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(
         color: colors.inverseSurface,
@@ -169,7 +180,6 @@ ThemeData appFormTheme(BuildContext context) {
       scrolledUnderElevation: 0,
       elevation: 0,
       centerTitle: false,
-      shape: Border(bottom: BorderSide(color: colors.outlineVariant)),
     ),
   );
 }

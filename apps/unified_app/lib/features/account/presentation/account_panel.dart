@@ -38,13 +38,19 @@ final class AccountPanel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Align(
-                alignment: Alignment.center,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 750),
-                  child: const AppPanelHeader(
-                    title: 'Account',
-                    horizontalPadding: 20,
+              // Same structure as the settings panels: the header shares the
+              // body's 24 dp side inset and 750-wide centred column, so the
+              // title lines up with the content at any width.
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Align(
+                  alignment: Alignment.center,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 750),
+                    child: const AppPanelHeader(
+                      title: 'Account',
+                      horizontalPadding: 0,
+                    ),
                   ),
                 ),
               ),

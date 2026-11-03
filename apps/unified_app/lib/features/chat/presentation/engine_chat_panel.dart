@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:convert';
 
 import 'package:core_business_logic/core_business_logic.dart';
@@ -13,6 +14,8 @@ import '../../editor/presentation/markdown/streaming_markdown.dart';
 import '../../hive/executor_selection.dart';
 import '../../tools/presentation/tool_policy_list.dart';
 import '../../voice/voice_controller.dart';
+import '../attachment_policy.dart';
+import '../input_mode_visuals.dart';
 import '../engine_llm_provider.dart';
 import 'executor_widgets.dart';
 import 'tool_activity_tile.dart';
@@ -45,7 +48,6 @@ final class EngineChatPanel extends StatefulWidget {
   const EngineChatPanel({
     required this.provider,
     required this.isComposerEnabled,
-    this.borderlessComposer = false,
     this.minTouchTarget,
     this.onOpenDevices,
     this.errorMessage,
@@ -59,6 +61,7 @@ final class EngineChatPanel extends StatefulWidget {
     this.onRefreshActiveFile,
     this.toolApproval,
     this.onToolApproval,
+    this.onToolApprovalAlways,
     this.oauth,
     this.onOAuthOpen,
     this.onOAuthPaste,
@@ -92,9 +95,6 @@ final class EngineChatPanel extends StatefulWidget {
   final EngineLlmProvider provider;
   final bool isComposerEnabled;
 
-  /// Mobile layout: the composer has no outline.
-  final bool borderlessComposer;
-
   /// Raises the tappable size of the panel's icon buttons (mobile passes 48).
   final double? minTouchTarget;
 
@@ -115,6 +115,10 @@ final class EngineChatPanel extends StatefulWidget {
   final Future<void> Function()? onRefreshActiveFile;
   final ToolApprovalRequest? toolApproval;
   final ValueChanged<bool>? onToolApproval;
+
+  /// Approves the pending tool call and always allows that tool in the workspace.
+  /// The card offers it only when the engine says it can remember the choice.
+  final VoidCallback? onToolApprovalAlways;
 
   /// A tool sign-in waiting on the user, shown above any approval card.
   final OAuthAuthorization? oauth;
@@ -137,6 +141,8 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
   List<ModelInfo> _models = const <ModelInfo>[];
   List<WorkspaceFileMatch> _fileSuggestions = const <WorkspaceFileMatch>[];
   List<ChatAttachment> _attachments = const <ChatAttachment>[];
+  MediaLimits _limits = const MediaLimits();
+  bool _isAttaching = false;
   _TagQuery? _tagQuery;
   Timer? _tagSearchDebounce;
   int _tagSearchVersion = 0;
@@ -152,6 +158,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
   void initState() {
     super.initState();
     _composer = _ComposerTextController()..addListener(_onComposerChanged);
+    unawaited(_loadMediaLimits());
     _voice = VoiceController(repository: () => widget.provider.engine)
       ..onError = (String message) {
         if (mounted) _showErrorToast(context, message);
@@ -217,6 +224,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       _clearComposerContext();
       _tagQuery = null;
       _fileSuggestions = const <WorkspaceFileMatch>[];
+      _discardUploads(_attachments);
       _attachments = const <ChatAttachment>[];
     }
     if (oldWidget.workspace?.uuid != widget.workspace?.uuid ||
@@ -471,48 +479,157 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     _composerFocusNode.requestFocus();
   }
 
+  /// The model the next message goes to, if the engine has described it.
+  ModelInfo? get _activeModel {
+    final String? id =
+        _normalizedModelId(widget.provider.modelId) ?? _workspaceDefaultModelId;
+    if (id == null) return null;
+    for (final ModelInfo model in _models) {
+      if (model.id == id) return model;
+    }
+    return null;
+  }
+
+  /// What the engine accepts per kind of file. Asked once; the defaults hold
+  /// until it answers or when it cannot be reached.
+  Future<void> _loadMediaLimits() async {
+    try {
+      final MediaLimits limits = await widget.provider.engine.rest
+          .mediaLimits();
+      if (mounted) setState(() => _limits = limits);
+    } on Object catch (error) {
+      debugPrint('Could not read the attachment limits: $error');
+    }
+  }
+
+  /// Stores [bytes] on the engine and returns the attachment that refers to
+  /// it. An engine that will not store files (a remote one reached through a
+  /// peer link) gets small files inside the message instead.
+  Future<ChatAttachment> _storeAttachment({
+    required String id,
+    required String name,
+    required String mediaType,
+    required Uint8List bytes,
+    required int inlineBytesSoFar,
+  }) async {
+    try {
+      final MessageAttachment stored = await widget.provider.engine.rest
+          .uploadMedia(name: name, mediaType: mediaType, bytes: bytes);
+      return ChatAttachment.uploaded(
+        id: id,
+        name: name,
+        mediaType: mediaType,
+        mediaId: stored.id,
+        sizeBytes: stored.size,
+        durationMs: stored.durationMs,
+      );
+    } on Object catch (error) {
+      final bool fits =
+          bytes.length <= MediaLimits.inlineFileBytes &&
+          inlineBytesSoFar + bytes.length <= 4 * MediaLimits.inlineFileBytes;
+      if (!fits) {
+        throw StateError(
+          '$name could not be stored by the engine ($error), and it is too '
+          'large to send inside the message.',
+        );
+      }
+      debugPrint('Sending $name inside the message: $error');
+      return ChatAttachment(
+        id: id,
+        name: name,
+        mediaType: mediaType,
+        bytes: bytes,
+      );
+    }
+  }
+
   Future<void> _pickAttachments() async {
+    if (_isAttaching) return;
     try {
       final List<file_selector.XFile> picked = await file_selector.openFiles();
       if (picked.isEmpty) return;
+      setState(() => _isAttaching = true);
       final List<ChatAttachment> next = <ChatAttachment>[..._attachments];
-      int totalBytes = next.fold<int>(
+      final List<String> refused = <String>[];
+      final ModelInfo? model = _activeModel;
+      int inlineBytes = next.fold<int>(
         0,
-        (int total, ChatAttachment item) => total + item.bytes.length,
+        (int total, ChatAttachment item) =>
+            total + (item.isUploaded ? 0 : item.size),
       );
       for (final file_selector.XFile file in picked) {
-        if (next.length >= 5) {
-          throw StateError('A message can contain at most 5 attachments.');
+        final String mediaType = _attachmentMediaType(file.name);
+        final String? problem = attachmentProblem(
+          fileName: file.name,
+          mediaType: mediaType,
+          model: model?.capabilities,
+          modelName: model?.name,
+          canTranscribe: _voice.canDictate,
+        );
+        if (problem != null) {
+          refused.add(problem);
+          continue;
+        }
+        if (next.length >= _limits.maxAttachments) {
+          throw StateError(
+            'A message can contain at most ${_limits.maxAttachments} '
+            'attachments.',
+          );
         }
         final int length = await file.length();
-        if (length > 2 * 1024 * 1024) {
-          throw StateError('${file.name} exceeds the 2 MB attachment limit.');
+        final int limit = _limits.limitFor(mediaType);
+        if (length > limit) {
+          refused.add(
+            '${file.name} is ${formatByteSize(length)}, over the '
+            '${formatByteSize(limit)} limit for ${MediaLimits.kindOf(mediaType)} '
+            'files.',
+          );
+          continue;
         }
-        final bytes = await file.readAsBytes();
-        totalBytes += bytes.length;
-        if (totalBytes > 8 * 1024 * 1024) {
-          throw StateError('Attachments exceed the 8 MB total limit.');
-        }
-        next.add(
-          ChatAttachment(
-            id: 'attachment-${DateTime.now().microsecondsSinceEpoch}-${next.length}',
-            name: file.name,
-            mediaType: _attachmentMediaType(file.name),
-            bytes: bytes,
-          ),
+        final Uint8List bytes = await file.readAsBytes();
+        final ChatAttachment stored = await _storeAttachment(
+          id: 'attachment-${DateTime.now().microsecondsSinceEpoch}-${next.length}',
+          name: file.name,
+          mediaType: mediaType,
+          bytes: bytes,
+          inlineBytesSoFar: inlineBytes,
         );
+        if (!stored.isUploaded) inlineBytes += stored.size;
+        next.add(stored);
+        if (mounted) setState(() => _attachments = List.of(next));
       }
       if (mounted) {
         setState(() => _attachments = next);
+        if (refused.isNotEmpty) {
+          _showErrorToast(context, refused.join('\n'));
+        }
       }
     } on Object catch (error) {
       if (mounted) {
         _showErrorToast(context, "Couldn't attach the selected files: $error");
       }
+    } finally {
+      if (mounted) setState(() => _isAttaching = false);
+    }
+  }
+
+  /// Removes uploads that were never sent, so the engine does not keep them.
+  void _discardUploads(Iterable<ChatAttachment> items) {
+    for (final ChatAttachment item in items) {
+      final String? mediaId = item.mediaId;
+      if (mediaId == null) continue;
+      unawaited(
+        widget.provider.engine.rest.deleteMedia(mediaId).catchError((
+          Object error,
+        ) {
+          debugPrint('Could not remove the unsent file ${item.name}: $error');
+        }),
+      );
     }
   }
 
   void _removeAttachment(String id) {
+    _discardUploads(_attachments.where((ChatAttachment item) => item.id == id));
     setState(() {
       _attachments = _attachments
           .where((ChatAttachment item) => item.id != id)
@@ -824,6 +941,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                     _ToolApprovalCard(
                       request: request,
                       onDecision: widget.onToolApproval,
+                      onAlways: widget.onToolApprovalAlways,
                     ),
                   ),
               if (!overlay &&
@@ -847,7 +965,6 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
               if (!overlay)
                 gutter(
                   _Composer(
-                    borderless: widget.borderlessComposer,
                     minTouchTarget: widget.minTouchTarget,
                     controller: _composer,
                     focusNode: _composerFocusNode,
@@ -859,6 +976,8 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                     activeFile: widget.activeFile,
                     fileSuggestions: _fileSuggestions,
                     attachments: _attachments,
+                    maxAttachments: _limits.maxAttachments,
+                    isAttaching: _isAttaching,
                     isSending: _isSending,
                     isModelUpdating: _isUpdatingModel,
                     enabled: widget.isComposerEnabled,
@@ -1058,7 +1177,12 @@ final class _MessageBubble extends StatelessWidget {
     final Widget content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (isAssistant)
+        if (isAssistant && streaming && text.trim().isEmpty)
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: AppTypingIndicator(),
+          )
+        else if (isAssistant)
           MarkdownPreview(
             text: streaming ? completeStreamingMarkdown(text) : text,
             embedded: true,
@@ -1070,6 +1194,18 @@ final class _MessageBubble extends StatelessWidget {
               context,
               text,
               textTheme.bodyMedium?.copyWith(height: 1.45),
+            ),
+          ),
+        if (message.attachments.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: <Widget>[
+                for (final MessageAttachment item in message.attachments)
+                  _AttachmentChip(attachment: item),
+              ],
             ),
           ),
         Row(
@@ -1160,10 +1296,15 @@ final class _MessageBubble extends StatelessWidget {
 }
 
 final class _ToolApprovalCard extends StatefulWidget {
-  const _ToolApprovalCard({required this.request, required this.onDecision});
+  const _ToolApprovalCard({
+    required this.request,
+    required this.onDecision,
+    this.onAlways,
+  });
 
   final ToolApprovalRequest request;
   final ValueChanged<bool>? onDecision;
+  final VoidCallback? onAlways;
 
   @override
   State<_ToolApprovalCard> createState() => _ToolApprovalCardState();
@@ -1271,8 +1412,13 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
           ),
         const SizedBox(height: 6),
         Text(
-          'Approve once runs this call only; you are asked again next time. '
-          'Deny stops it and tells the assistant it was refused.',
+          widget.request.canRemember && widget.onAlways != null
+              ? 'Allow once runs this call only; you are asked again next time. '
+                    'Always allow stops asking for this tool in this workspace; you '
+                    'can take it back in the workspace settings. Deny stops it and '
+                    'tells the assistant it was refused.'
+              : 'Allow once runs this call only; you are asked again next time. '
+                    'Deny stops it and tells the assistant it was refused.',
           style: textTheme.labelSmall,
         ),
       ],
@@ -1314,9 +1460,14 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
             onPressed: onDecision == null ? null : () => onDecision(false),
             child: const Text('Deny'),
           ),
+          if (request.canRemember && widget.onAlways != null)
+            OutlinedButton(
+              onPressed: onDecision == null ? null : widget.onAlways,
+              child: const Text('Always allow'),
+            ),
           FilledButton(
             onPressed: onDecision == null ? null : () => onDecision(true),
-            child: const Text('Approve once'),
+            child: const Text('Allow once'),
           ),
         ],
       ),
@@ -1445,6 +1596,8 @@ final class _Composer extends StatelessWidget {
     required this.activeFile,
     required this.fileSuggestions,
     required this.attachments,
+    this.maxAttachments = 5,
+    this.isAttaching = false,
     required this.isSending,
     required this.isModelUpdating,
     required this.enabled,
@@ -1458,12 +1611,9 @@ final class _Composer extends StatelessWidget {
     required this.onToggleDictation,
     required this.onToggleRealtime,
     this.executorPicker,
-    this.borderless = false,
     this.minTouchTarget,
   });
 
-  /// Drops the outline around the composer (mobile layout).
-  final bool borderless;
   final double? minTouchTarget;
 
   /// Optional "run on" control shown next to the send button.
@@ -1481,6 +1631,8 @@ final class _Composer extends StatelessWidget {
   final bool isModelUpdating;
   final bool enabled;
   final ValueChanged<WorkspaceFileMatch> onFileSelected;
+  final int maxAttachments;
+  final bool isAttaching;
   final VoidCallback onAddAttachment;
   final ValueChanged<String> onRemoveAttachment;
   final ValueChanged<String> onModelSelected;
@@ -1515,7 +1667,7 @@ final class _Composer extends StatelessWidget {
       margin: const EdgeInsets.only(top: 4, bottom: 10),
       decoration: BoxDecoration(
         color: colors.surfaceContainerLowest,
-        border: borderless ? null : Border.all(color: colors.outlineVariant),
+        border: Border.all(color: colors.outlineVariant),
         borderRadius: AppRadii.standard,
         boxShadow: const <BoxShadow>[
           BoxShadow(
@@ -1603,11 +1755,12 @@ final class _Composer extends StatelessWidget {
                     ),
                   for (final ChatAttachment attachment in attachments)
                     Tooltip(
-                      message: attachment.name,
+                      message:
+                          '${attachment.name} · ${formatByteSize(attachment.size)}',
                       child: AppBadge(
-                        attachment.name,
-                        icon: FluentIcons.attach_20_regular,
-                        maxWidth: 180,
+                        '${attachment.name} · ${formatByteSize(attachment.size)}',
+                        icon: _attachmentKindIcon(attachment.kind),
+                        maxWidth: 220,
                         deleteTooltip: 'Remove ${attachment.name}',
                         onDeleted: interactive
                             ? () => onRemoveAttachment(attachment.id)
@@ -1644,7 +1797,10 @@ final class _Composer extends StatelessWidget {
                   icon: FluentIcons.attach_20_regular,
                   iconSize: 19,
                   minTouchTarget: minTouchTarget,
-                  onPressed: interactive && attachments.length < 5
+                  onPressed:
+                      interactive &&
+                          !isAttaching &&
+                          attachments.length < maxAttachments
                       ? onAddAttachment
                       : null,
                 ),
@@ -1673,10 +1829,8 @@ final class _Composer extends StatelessWidget {
                 AppSpacing.controlGap,
                 Expanded(
                   child: AppCompactDropdown<String>(
-                    // The arrow glyph carries ~7 dp of blank space on its
-                    // right, so no right padding keeps the visible gap to
-                    // the neighbouring button near the 4 dp standard.
-                    padding: const EdgeInsets.only(left: 8),
+                    // Uses the kit's default 8 dp on both sides so the Fluent
+                    // chevron keeps an even gap from the button's edges.
                     height: minTouchTarget == null || minTouchTarget! < 32
                         ? 32
                         : minTouchTarget!,
@@ -1713,6 +1867,9 @@ final class _Composer extends StatelessWidget {
                             context,
                             model.name,
                             isDefault: model.id == defaultModelId,
+                            modes:
+                                model.capabilities?.modes ??
+                                const <InputMode>[InputMode.text],
                           ),
                         ),
                     ],
@@ -1952,6 +2109,41 @@ final class _ComposerTextController extends TextEditingController {
   }
 }
 
+/// An icon for a kind of attachment, matching the composer and model picker.
+IconData _attachmentKindIcon(String kind) => switch (kind) {
+  'image' => FluentIcons.image_20_regular,
+  'audio' => FluentIcons.music_note_2_20_regular,
+  'video' => FluentIcons.video_20_regular,
+  'text' => FluentIcons.document_text_20_regular,
+  _ => FluentIcons.document_20_regular,
+};
+
+/// A file shown on a sent message: its name, an icon for its kind, and its
+/// size or duration. Audio that was transcribed shows the transcript as a
+/// tooltip.
+final class _AttachmentChip extends StatelessWidget {
+  const _AttachmentChip({required this.attachment});
+
+  final MessageAttachment attachment;
+
+  @override
+  Widget build(BuildContext context) {
+    final Duration? duration = attachment.duration;
+    final String detail = duration != null
+        ? formatClockDuration(duration)
+        : formatByteSize(attachment.size);
+    final String? transcript = attachment.transcript;
+    final Widget chip = AppBadge(
+      '${attachment.name} · $detail',
+      icon: _attachmentKindIcon(attachment.kind),
+      maxWidth: 220,
+    );
+    return transcript == null || transcript.isEmpty
+        ? chip
+        : Tooltip(message: transcript, child: chip);
+  }
+}
+
 String _attachmentMediaType(String name) {
   final String lower = name.toLowerCase();
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
@@ -1986,6 +2178,17 @@ String _attachmentMediaType(String name) {
   }
   if (lower.endsWith('.mp3')) return 'audio/mpeg';
   if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.ogg') || lower.endsWith('.oga')) return 'audio/ogg';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.aif') || lower.endsWith('.aiff')) return 'audio/aiff';
+  // Recognised so they are refused with a clear message, not sent as an
+  // unreadable "document".
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (lower.endsWith('.avi')) return 'video/x-msvideo';
   return 'application/octet-stream';
 }
 
@@ -1994,26 +2197,57 @@ String? _normalizedModelId(String? value) {
   return trimmed == null || trimmed.isEmpty ? null : trimmed;
 }
 
+/// A model in the composer's picker: its name, and small icons for the inputs
+/// it reads beyond text, so the user can see what it accepts. A text-only
+/// model shows no icons.
 Widget _modelDropdownLabel(
   BuildContext context,
   String name, {
   required bool isDefault,
-}) => Text.rich(
-  TextSpan(
-    text: name,
-    children: <InlineSpan>[
-      if (isDefault)
-        TextSpan(
-          text: ' (default)',
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+  List<InputMode> modes = const <InputMode>[InputMode.text],
+}) {
+  final Widget label = Text.rich(
+    TextSpan(
+      text: name,
+      children: <InlineSpan>[
+        if (isDefault)
+          TextSpan(
+            text: ' (default)',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
+      ],
+    ),
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+  );
+  final List<InputMode> extra = <InputMode>[
+    for (final InputMode mode in modes)
+      if (mode != InputMode.text) mode,
+  ];
+  if (extra.isEmpty) return label;
+  final Color color = Theme.of(context).colorScheme.onSurfaceVariant;
+  return Row(
+    children: <Widget>[
+      Flexible(child: label),
+      const SizedBox(width: 6),
+      Tooltip(
+        message: 'Reads ${inputModeSentence(modes)}',
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (final InputMode mode in extra)
+              Padding(
+                padding: const EdgeInsets.only(left: 2),
+                child: Icon(inputModeIcon(mode), size: 14, color: color),
+              ),
+          ],
         ),
+      ),
     ],
-  ),
-  maxLines: 1,
-  overflow: TextOverflow.ellipsis,
-);
+  );
+}
 
 String _formatElapsed(Duration d) {
   if (d.inMilliseconds < 1000) return '${d.inMilliseconds} ms';

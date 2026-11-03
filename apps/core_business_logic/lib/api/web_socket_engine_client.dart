@@ -32,7 +32,9 @@ final class WebSocketEngineClient with TaskSocketMixin implements EngineSocket {
   @override
   Future<void> connect() async {
     if (isConnected) return;
-    final WebSocketChannel channel = _channelFactory(identity?.withQuery(endpoint) ?? endpoint);
+    final WebSocketChannel channel = _channelFactory(
+      identity?.withQuery(endpoint) ?? endpoint,
+    );
     _channel = channel;
     _hello = Completer<void>();
     _closing = false;
@@ -110,12 +112,13 @@ final class WebSocketEngineClient with TaskSocketMixin implements EngineSocket {
     required String turnId,
     required String approvalId,
     required bool approved,
+    bool remember = false,
   }) => send(
     type: 'tool.approval.response',
     id: turnId,
     data: <String, dynamic>{
       'approval_id': approvalId,
-      'decision': approved ? 'approve' : 'deny',
+      'decision': approved ? (remember ? 'approve_always' : 'approve') : 'deny',
     },
   );
 
@@ -163,7 +166,12 @@ final class WebSocketEngineClient with TaskSocketMixin implements EngineSocket {
     // The engine outlives this client: never wait on a close handshake from a
     // dead or slow server.
     if (channel != null) {
-      unawaited(channel.sink.close(1000).timeout(const Duration(milliseconds: 500), onTimeout: () {}).catchError((Object _) {}));
+      unawaited(
+        channel.sink
+            .close(1000)
+            .timeout(const Duration(milliseconds: 500), onTimeout: () {})
+            .catchError((Object _) {}),
+      );
     }
     _hello = null;
   }

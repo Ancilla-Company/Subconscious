@@ -1,3 +1,4 @@
+export 'src/forms/app_disclosure.dart';
 export 'src/forms/app_form_theme.dart';
 export 'src/forms/app_form_widgets.dart';
 export 'src/themes/app_button_theme.dart';
@@ -14,8 +15,10 @@ export 'src/widgets/app_expansion_card.dart';
 export 'src/widgets/app_flyout_header.dart';
 export 'src/widgets/app_icon_button.dart';
 export 'src/widgets/app_list_row.dart';
+export 'src/widgets/app_option_picker.dart';
 export 'src/widgets/app_message_bubble.dart';
 export 'src/widgets/app_panel_divider.dart';
+export 'src/widgets/app_typing_indicator.dart';
 export 'src/widgets/app_panel_header.dart';
 export 'src/widgets/app_picker_button.dart';
 export 'src/widgets/app_popup_menu.dart';

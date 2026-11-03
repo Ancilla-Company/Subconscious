@@ -133,6 +133,7 @@ final class _GalleryPageState extends State<_GalleryPage> {
             _surfaces(),
             _settingsPanels(),
             _chat(),
+            _optionPicker(context),
             _overlays(context),
             _tokens(context),
           ],
@@ -147,6 +148,24 @@ final class _GalleryPageState extends State<_GalleryPage> {
     title: 'Form fields',
     children: <Widget>[
       const _Sample('AppFieldLabel', AppFieldLabel('Field label')),
+      const _Sample(
+        'AppDisclosure: an inline "Advanced" section (tap to open)',
+        AppDisclosure(
+          title: 'Advanced',
+          subtitle: 'Fields most users do not need.',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              AppTextField(label: 'Context window', hintText: 'Optional'),
+              AppSwitchTile(
+                title: 'Stream replies',
+                value: true,
+                onChanged: null,
+              ),
+            ],
+          ),
+        ),
+      ),
       const _Sample(
         'AppTextField: label and hint',
         AppTextField(label: 'Name', hintText: 'Workspace name'),
@@ -1309,6 +1328,78 @@ final class _GalleryPageState extends State<_GalleryPage> {
                 duration: const Duration(seconds: 8),
               ),
               child: const Text('Multiline toast'),
+            ),
+          ],
+        ),
+        width: 420,
+      ),
+    ],
+  );
+
+  // --- Option picker ------------------------------------------------------------------------
+
+  static const List<AppPickerOption<String>> _sampleModels =
+      <AppPickerOption<String>>[
+        AppPickerOption<String>(
+          value: 'gpt-4.1',
+          title: 'GPT-4.1',
+          subtitle: 'gpt-4.1  ·  1M context',
+          icons: <AppPickerIcon>[AppPickerIcon(FluentIcons.image_20_regular, 'Images'), AppPickerIcon(FluentIcons.document_20_regular, 'Documents')],
+        ),
+        AppPickerOption<String>(
+          value: 'gemini-2.5-flash',
+          title: 'Gemini 2.5 Flash',
+          subtitle: 'gemini-2.5-flash  ·  1M context',
+          icons: <AppPickerIcon>[AppPickerIcon(FluentIcons.image_20_regular, 'Images'), AppPickerIcon(FluentIcons.mic_20_regular, 'Audio'), AppPickerIcon(FluentIcons.video_20_regular, 'Video'), AppPickerIcon(FluentIcons.document_20_regular, 'Documents')],
+        ),
+        AppPickerOption<String>(
+          value: 'claude-sonnet-4',
+          title: 'Claude Sonnet 4',
+          subtitle: 'claude-sonnet-4  ·  200K context',
+          icons: <AppPickerIcon>[AppPickerIcon(FluentIcons.image_20_regular, 'Images'), AppPickerIcon(FluentIcons.document_20_regular, 'Documents')],
+        ),
+        AppPickerOption<String>(
+          value: 'llama3',
+          title: 'llama3',
+          subtitle: 'Not in the catalogue',
+        ),
+      ];
+
+  Widget _optionPicker(BuildContext context) => _Section(
+    title: 'Option picker',
+    children: <Widget>[
+      const _Sample(
+        'AppOptionPicker: search, rows with badges, selected fill',
+        AppOptionPicker<String>(
+          options: _sampleModels,
+          selected: 'gemini-2.5-flash',
+          searchHint: 'Search models',
+          onSelected: _ignore,
+        ),
+        width: 420,
+      ),
+      const _Sample(
+        'AppOptionPicker: empty',
+        AppOptionPicker<String>(
+          options: <AppPickerOption<String>>[],
+          emptyMessage: 'This provider lists no models.',
+          onSelected: _ignore,
+        ),
+        width: 420,
+      ),
+      _Sample(
+        'showAppOptionPicker (open it)',
+        AppButtonRow(
+          children: <Widget>[
+            OutlinedButton(
+              onPressed: () => showAppOptionPicker<String>(
+                context: context,
+                title: 'Choose a model',
+                options: _sampleModels,
+                selected: 'gpt-4.1',
+                searchHint: 'Search models',
+              ),
+              child: const Text('Choose a model'),
             ),
           ],
         ),

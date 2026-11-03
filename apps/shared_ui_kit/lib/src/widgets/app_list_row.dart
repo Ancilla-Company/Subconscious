@@ -62,7 +62,17 @@ final class AppListRow extends StatelessWidget {
         ? colors.onSecondaryContainer
         : colors.onSurface;
     final BorderRadius radius = AppRadii.standard;
-    final double vertical = flush ? 0 : (dense ? 4 : 8);
+    // A single-line row is centred inside its min height, so its text ends up
+    // with ~8 dp (dense) of space top and bottom. A row with a subtitle grows
+    // past the min height, so only this padding shows; match the single-line
+    // spacing (8 dense / 12 otherwise) so the taller row does not look cramped
+    // against its border. A single-line row keeps the smaller padding and
+    // gets its breathing room from the centred min height.
+    final double vertical = flush
+        ? 0
+        : subtitle != null
+        ? (dense ? 8 : 12)
+        : (dense ? 4 : 8);
     final Widget content = ConstrainedBox(
       constraints: BoxConstraints(minHeight: minHeight ?? (dense ? 32 : 40)),
       child: Padding(

@@ -130,7 +130,6 @@ final class MobileDashboardView extends StatelessWidget {
                       ? null
                       : controller.error ??
                             'Select a workspace to start chatting.'),
-        borderlessComposer: true,
         greetingName: accountController.greetingName,
         minTouchTarget: target,
         onOpenDevices: controller.openAccountShortcut,
@@ -149,6 +148,8 @@ final class MobileDashboardView extends StatelessWidget {
         toolApproval: controller.pendingToolApproval,
         onToolApproval: (bool approved) =>
             unawaited(controller.respondToToolApproval(approved)),
+        onToolApprovalAlways: () =>
+            unawaited(controller.respondToToolApproval(true, remember: true)),
         oauth: controller.pendingOAuth,
         onOAuthOpen: () => unawaited(controller.openOAuthSignIn()),
         onOAuthPaste: (String pasted) =>

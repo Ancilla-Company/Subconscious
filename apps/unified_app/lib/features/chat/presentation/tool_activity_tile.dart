@@ -56,7 +56,8 @@ final class ToolActivityTile extends StatelessWidget {
     }
   }
 
-  bool get _isSubAgent => call.steps.isNotEmpty || call.toolName.startsWith('ask_');
+  bool get _isSubAgent =>
+      call.steps.isNotEmpty || call.toolName.startsWith('ask_');
 
   Widget? _details() {
     final List<Widget> sections = <Widget>[

@@ -18,6 +18,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import ValidationError
 
 from subconscious_engine.capabilities import ModelCapabilities
+from subconscious_engine.model_providers import normalize, provider_spec
 
 from .errors import ModelConfigurationStoreError
 from .key_provider import FernetKeyProvider, PlatformFernetKeyProvider
@@ -477,6 +478,15 @@ def _apply(
         else:
             model.pop("capabilities", None)
 
+    if request.api_type is not None:
+        chosen = request.api_type.strip()
+        if not chosen:
+            model.pop("api_type", None)
+        else:
+            # Raises ValueError for a type the engine cannot serve; the route reports it as a 400.
+            provider_spec(request.provider, chosen)
+            model["api_type"] = normalize(chosen)
+
     credentials = {
         "aws_access_key_id": request.aws_access_key_id,
         "aws_secret_access_key": request.aws_secret_access_key,
@@ -501,6 +511,7 @@ def _redacted(identifier: str, model: dict[str, Any]) -> ModelConfigurationDto:
         contextWindow=_integer(model, "context_window"),
         hasApiKey=bool(api_key and api_key.strip()),
         capabilities=ModelCapabilities.from_override(model.get("capabilities")).known() or None,
+        apiType=_string(model, "api_type"),
     )
 
 

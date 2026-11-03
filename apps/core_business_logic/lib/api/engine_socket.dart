@@ -21,10 +21,14 @@ abstract interface class EngineSocket {
   /// Sends one schema-bearing `tool.register` frame per group (an empty tool
   /// list removes the group on the engine).
   void registerClientTools(List<ClientToolGroup> groups);
+
+  /// Answers an approval request. With [remember] (and [approved]) the engine
+  /// also records "always allow" for the tool in the workspace.
   void respondToolApproval({
     required String turnId,
     required String approvalId,
     required bool approved,
+    bool remember = false,
   });
   void sendClientToolResult({
     required String turnId,

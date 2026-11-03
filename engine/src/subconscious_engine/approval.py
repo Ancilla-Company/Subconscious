@@ -1,6 +1,8 @@
 """Safe-by-default human approval policy and CRUD tool classification."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 import json
 import logging
 _LOG = logging.getLogger(__name__)
@@ -76,65 +78,216 @@ def classify_operation(tool_name: str) -> str:
     return UPDATE
 
 
+# --- policies ---------------------------------------------------------------------------------
+
+OFF = "off"  # the model never sees the tool
+ASK = "ask"  # the user decides each call
+ALLOW = "allow"  # runs without asking
+POLICIES: tuple[str, ...] = (OFF, ASK, ALLOW)
+OPERATIONS: tuple[str, ...] = (CREATE, READ, UPDATE, DELETE)
+
+# Tools whose builders force approval whatever the policy says: they change the app's own
+# configuration, run code, or drive the user interface. They cannot be remembered with "always
+# allow". A test keeps this a superset of the sets the builders use.
+NEVER_REMEMBER: frozenset[str] = frozenset({
+    # services.tool_management.FORCED_APPROVAL
+    "add_mcp_server", "add_cli_tool", "update_configured_tool", "remove_configured_tool",
+    "test_configured_tool", "connect_tool", "disconnect_tool", "create_skill", "update_skill",
+    "remove_skill",
+    # services.agent_tools.FORCED_APPROVAL
+    "create_agent", "update_agent", "delete_agent",
+    # api.websocket._UI_TOOL_NAMES
+    "set_ui_theme_color", "set_ui_lighting_mode", "open_ui_workspace_file", "navigate_ui",
+    "set_workspace_builtin_tool_enabled",
+})
+MAX_TOOL_NAME = 200
+MAX_TOOL_POLICIES = 500
+
+
+def can_remember(tool_name: str) -> bool:
+    """Whether "always allow" may be recorded for this tool."""
+    return tool_name not in NEVER_REMEMBER and tool_name.rpartition("__")[2] not in NEVER_REMEMBER
+
+
+def _policy(value: Any) -> str:
+    """A stored value as a policy. Booleans are the old format (true asks, false allows); a
+    value that is not understood asks, the safe side."""
+    if isinstance(value, bool):
+        return ASK if value else ALLOW
+    if isinstance(value, str) and value.strip().casefold() in POLICIES:
+        return value.strip().casefold()
+    return ASK
+
+
+def _parse(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        _LOG.warning("approval._parse: handled (TypeError, json.JSONDecodeError); continuing with fallback", exc_info=True)
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _explicit(raw: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """The operation and tool policies one scope sets, and nothing it leaves unset."""
+    value = _parse(raw)
+    operations: dict[str, str] = {}
+    # Older configs: ``query`` is read, ``mutation`` is create, update and delete.
+    if "query" in value:
+        operations[READ] = _policy(value["query"])
+    if "mutation" in value:
+        for operation in (CREATE, UPDATE, DELETE):
+            operations[operation] = _policy(value["mutation"])
+    for operation in OPERATIONS:
+        if operation in value:
+            operations[operation] = _policy(value[operation])
+    tools: dict[str, str] = {}
+    listed = value.get("tools")
+    if isinstance(listed, dict):
+        for name, setting in listed.items():
+            if isinstance(name, str) and 0 < len(name) <= MAX_TOOL_NAME and len(tools) < MAX_TOOL_POLICIES:
+                tools[name] = _policy(setting)
+    return operations, tools
+
+
 @dataclass(frozen=True, init=False)
 class ApprovalConfig:
-    create: bool
-    read: bool
-    update: bool
-    delete: bool
+    """What happens when the model calls a tool: ``off``, ``ask`` or ``allow``.
 
-    def __init__(self, create: bool = True, read: bool = True,
-                 update: bool = True, delete: bool = True, *,
-                 query: bool | None = None, mutation: bool | None = None) -> None:
+    One policy per operation class, plus optional per-tool overrides. The constructor and the
+    JSON still accept the old booleans: ``True`` asks, ``False`` allows.
+    """
+
+    create: str
+    read: str
+    update: str
+    delete: str
+    tools: tuple[tuple[str, str], ...]
+
+    def __init__(self, create: bool | str = True, read: bool | str = True,
+                 update: bool | str = True, delete: bool | str = True, *,
+                 query: bool | str | None = None, mutation: bool | str | None = None,
+                 tools: Mapping[str, str] | None = None) -> None:
         if query is not None:
             read = query
         if mutation is not None:
             create = update = delete = mutation
-        object.__setattr__(self, "create", create)
-        object.__setattr__(self, "read", read)
-        object.__setattr__(self, "update", update)
-        object.__setattr__(self, "delete", delete)
+        object.__setattr__(self, "create", _policy(create))
+        object.__setattr__(self, "read", _policy(read))
+        object.__setattr__(self, "update", _policy(update))
+        object.__setattr__(self, "delete", _policy(delete))
+        object.__setattr__(
+            self, "tools", tuple(sorted((name, _policy(setting)) for name, setting in (tools or {}).items()))
+        )
 
     @property
     def query(self) -> bool:
-        return self.read
+        return self.read != ALLOW
 
     @property
     def mutation(self) -> bool:
-        return self.update
+        return self.update != ALLOW
+
+    # --- reading a config ---------------------------------------------------------------
 
     @classmethod
     def from_json(cls, raw: str | None) -> "ApprovalConfig":
-        try:
-            value = json.loads(raw) if raw else {}
-        except (TypeError, json.JSONDecodeError):
-            _LOG.warning("approval.ApprovalConfig.from_json: handled (TypeError, json.JSONDecodeError); continuing with fallback", exc_info=True)
-            return cls()
-        if not isinstance(value, dict):
-            return cls()
-        legacy_read = value.get("query") if isinstance(value.get("query"), bool) else True
-        legacy_write = value.get("mutation") if isinstance(value.get("mutation"), bool) else True
+        return cls.merged(raw)
 
-        def setting(name: str, fallback: bool) -> bool:
-            if name not in value:
-                return fallback
-            candidate = value[name]
-            return candidate if isinstance(candidate, bool) else True
+    @classmethod
+    def merged(cls, *scopes: "str | dict[str, Any] | None") -> "ApprovalConfig":
+        """Fold scopes from the widest (workspace) to the narrowest (thread).
 
-        return cls(
-            create=setting("create", legacy_write),
-            read=setting("read", legacy_read),
-            update=setting("update", legacy_write),
-            delete=setting("delete", legacy_write),
-        )
+        A scope only changes what it sets, so a thread that sets one operation keeps the
+        workspace's other settings. A scope that cannot be read is ignored.
+        """
+        operations = {operation: ASK for operation in OPERATIONS}
+        tools: dict[str, str] = {}
+        for scope in scopes:
+            set_operations, set_tools = _explicit(scope)
+            operations.update(set_operations)
+            tools.update(set_tools)
+        return cls(**operations, tools=tools)
+
+    # --- asking -------------------------------------------------------------------------
+
+    def policy_for_operation(self, operation: str) -> str:
+        """The policy for a classified operation; an unknown one asks."""
+        return getattr(self, operation) if operation in OPERATIONS else ASK
+
+    def policy_for(self, tool_name: str) -> str:
+        override = dict(self.tools).get(tool_name)
+        if override is not None:
+            return override
+        if is_platform_read_tool(tool_name):
+            return ALLOW  # these never need a decision, whatever the read policy says
+        return self.policy_for_operation(classify_operation(tool_name))
 
     def requires(self, tool_name: str) -> bool:
-        if is_platform_read_tool(tool_name):
-            return False
-        return bool(getattr(self, classify_operation(tool_name)))
+        # Fails closed: a tool that is Off but still present asks instead of running.
+        return self.policy_for(tool_name) != ALLOW
 
     def requires_operation(self, operation: str) -> bool:
         """Approval needed for an already-classified operation; unknown operations always ask."""
-        if operation not in {CREATE, READ, UPDATE, DELETE}:
-            return True
-        return bool(getattr(self, operation))
+        return self.policy_for_operation(operation) != ALLOW
+
+    def is_off(self, tool_name: str) -> bool:
+        return self.policy_for(tool_name) == OFF
+
+    def explicit_policy(self, tool_name: str) -> str | None:
+        """The policy set for this tool by name, or None when only its operation class applies."""
+        return dict(self.tools).get(tool_name)
+
+    def apply_to(self, tools: list[Any]) -> list[Any]:
+        """The tools the model may see, with per-tool policies applied.
+
+        Off removes a tool. A tool set to Allow stops asking and one set to Ask starts asking,
+        whichever family built it (several decide from the operation class alone and never see
+        the tool name). A tool that forces approval is never relaxed.
+        """
+        kept = [tool for tool in tools if not self.is_off(tool.name)]
+        for tool in kept:
+            explicit = self.explicit_policy(tool.name)
+            if explicit == ALLOW and can_remember(tool.name):
+                tool.requires_approval = False
+            elif explicit == ASK:
+                tool.requires_approval = True
+        return kept
+
+    # --- changing a config --------------------------------------------------------------
+
+    def with_tool(self, tool_name: str, policy: str) -> "ApprovalConfig":
+        merged = dict(self.tools)
+        merged[tool_name] = _policy(policy)
+        return self._replace_tools(merged)
+
+    def without_tool(self, tool_name: str) -> "ApprovalConfig":
+        merged = dict(self.tools)
+        merged.pop(tool_name, None)
+        return self._replace_tools(merged)
+
+    def _replace_tools(self, tools: Mapping[str, str]) -> "ApprovalConfig":
+        return ApprovalConfig(self.create, self.read, self.update, self.delete, tools=tools)
+
+    def remembered(self) -> dict[str, str]:
+        """Tools the user chose to always allow."""
+        return {name: setting for name, setting in self.tools if setting == ALLOW}
+
+    def to_dict(self) -> dict[str, Any]:
+        """The stored form. Booleans while no operation is Off, so older apps still read it."""
+        operations = {operation: getattr(self, operation) for operation in OPERATIONS}
+        legacy = all(setting != OFF for setting in operations.values())
+        stored: dict[str, Any] = {
+            operation: (setting == ASK) if legacy else setting
+            for operation, setting in operations.items()
+        }
+        if self.tools:
+            stored["tools"] = dict(self.tools)
+        return stored
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), sort_keys=True)

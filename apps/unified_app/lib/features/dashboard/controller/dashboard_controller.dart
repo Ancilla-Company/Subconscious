@@ -280,9 +280,9 @@ final class DashboardController extends ChangeNotifier {
   /// or threads page is selected.
   DashboardSection get contextSection =>
       _selectedSection == DashboardSection.chat ||
-              _selectedSection == DashboardSection.threads
-          ? _contextSection
-          : _selectedSection;
+          _selectedSection == DashboardSection.threads
+      ? _contextSection
+      : _selectedSection;
 
   bool accountShortcutSelected = false;
 
@@ -341,6 +341,7 @@ final class DashboardController extends ChangeNotifier {
   /// Copy/Cut menu item. It is an app-local reference, never an absolute
   /// operating-system path.
   WorkspaceFileTreeNode? copiedWorkspaceNode;
+
   /// Whether [copiedWorkspaceNode] came from Cut rather than Copy. A cut
   /// source moves (or, across roots, copies then removes the original) on
   /// paste and is cleared afterward; a copy source can be pasted repeatedly.
@@ -1644,6 +1645,7 @@ final class DashboardController extends ChangeNotifier {
       peerNodeId: data['peer_node_id'] is String
           ? data['peer_node_id']! as String
           : null,
+      canRemember: data['can_remember'] == true,
     );
     if (pendingToolApproval?.approvalId == request.approvalId ||
         _toolApprovalQueue.any(
@@ -1696,7 +1698,12 @@ final class DashboardController extends ChangeNotifier {
     if (changed) notifyListeners();
   }
 
-  Future<void> respondToToolApproval(bool approved) async {
+  /// Answers the pending approval. [remember] (only with [approved]) asks the
+  /// engine to always allow this tool in the workspace, when it can.
+  Future<void> respondToToolApproval(
+    bool approved, {
+    bool remember = false,
+  }) async {
     final ToolApprovalRequest? request = pendingToolApproval;
     final EngineSocket? socket = repository?.socket;
     if (request == null || socket == null) return;
@@ -1709,6 +1716,7 @@ final class DashboardController extends ChangeNotifier {
         turnId: request.turnId,
         approvalId: request.approvalId,
         approved: approved,
+        remember: approved && remember && request.canRemember,
       );
       if (approved && _uiToolNames.contains(request.toolName)) {
         final String key = _uiToolActionKey(
@@ -2856,7 +2864,9 @@ final class DashboardController extends ChangeNotifier {
     WorkspaceFileTreeNode? node,
   ) {
     if (node == null ||
-        !fileRoots.any((WorkspaceDirectoryRoot root) => root.index == node.rootIndex)) {
+        !fileRoots.any(
+          (WorkspaceDirectoryRoot root) => root.index == node.rootIndex,
+        )) {
       return null;
     }
     return (
@@ -2887,15 +2897,19 @@ final class DashboardController extends ChangeNotifier {
   /// come back as a conflict, which the UI reports.
   bool canPasteIntoWorkspaceDirectory(int rootIndex, String directoryPath) {
     final WorkspaceFileTreeNode? source = copiedWorkspaceNode;
-    if (isMovingWorkspaceNode || source == null ||
-        !fileRoots.any((WorkspaceDirectoryRoot root) => root.index == rootIndex)) {
+    if (isMovingWorkspaceNode ||
+        source == null ||
+        !fileRoots.any(
+          (WorkspaceDirectoryRoot root) => root.index == rootIndex,
+        )) {
       return false;
     }
     if (!source.isDirectory || source.rootIndex != rootIndex) return true;
     final String sourcePath = source.path.replaceAll('\\', '/');
     final String destinationPath = directoryPath.replaceAll('\\', '/');
     if (sourcePath.isEmpty) return false;
-    return destinationPath != sourcePath && !destinationPath.startsWith('$sourcePath/');
+    return destinationPath != sourcePath &&
+        !destinationPath.startsWith('$sourcePath/');
   }
 
   bool get canPasteWorkspaceNode {
@@ -2906,7 +2920,8 @@ final class DashboardController extends ChangeNotifier {
 
   /// Remembers the selected non-root file or folder as the source for paste.
   /// No operating-system clipboard data or engine request is involved.
-  bool copySelectedWorkspaceNode() => _rememberSelectedWorkspaceNode(cut: false);
+  bool copySelectedWorkspaceNode() =>
+      _rememberSelectedWorkspaceNode(cut: false);
 
   /// Remembers the selected non-root file or folder as a Cut source: the
   /// next paste moves it instead of duplicating it.
@@ -2933,9 +2948,13 @@ final class DashboardController extends ChangeNotifier {
   Future<Object?> pasteWorkspaceNode({
     ({int rootIndex, String path})? to,
   }) async {
-    final ({int rootIndex, String path})? destination = to ?? selectedPasteDirectory;
+    final ({int rootIndex, String path})? destination =
+        to ?? selectedPasteDirectory;
     if (destination == null ||
-        !canPasteIntoWorkspaceDirectory(destination.rootIndex, destination.path)) {
+        !canPasteIntoWorkspaceDirectory(
+          destination.rootIndex,
+          destination.path,
+        )) {
       return null;
     }
     final Workspace? workspace = _filesWorkspace;
@@ -3315,7 +3334,8 @@ final class DashboardController extends ChangeNotifier {
     documents.closeAtOrUnder(rootIndex, path, isDirectory: isDirectory);
 
     final WorkspaceFileTreeNode? selectedNode = selectedFileTreeNode;
-    if (selectedNode != null && gone(selectedNode.rootIndex, selectedNode.path)) {
+    if (selectedNode != null &&
+        gone(selectedNode.rootIndex, selectedNode.path)) {
       selectedFileTreeNode = null;
       selectedFileTreeNodeKey = null;
     }

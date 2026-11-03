@@ -12,6 +12,7 @@ import '../../agents/presentation/agent_panel.dart';
 import '../../editor/presentation/workspace_file_editor.dart';
 import '../../settings/controller/settings_controller.dart';
 import '../../settings/presentation/settings_main_panel.dart';
+import '../../tools/presentation/approval_policy_editor.dart';
 import '../../tools/presentation/tool_policy_list.dart';
 import '../controller/dashboard_controller.dart';
 
@@ -93,7 +94,8 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
   List<ModelInfo> _models = const <ModelInfo>[];
   ToolCatalog? _toolCatalog;
   List<String> _paths = <String>[];
-  Map<String, dynamic> _rawApproval = <String, dynamic>{};
+  ApprovalPolicy _policy = const ApprovalPolicy();
+  List<RememberedPermission>? _remembered;
   Map<String, dynamic> _rawRag = <String, dynamic>{};
   Map<String, dynamic> _rawTools = <String, dynamic>{};
   Map<String, bool> _builtinGroups = <String, bool>{};
@@ -101,10 +103,6 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
   Map<String, bool> _configuredTools = <String, bool>{};
   String? _selectedModelId;
   late String _savedSignature;
-  bool _approveCreate = true;
-  bool _approveRead = true;
-  bool _approveUpdate = true;
-  bool _approveDelete = true;
   bool _builtinEnabled = true;
   bool _configuredEnabled = true;
   bool _isSynchronizing = false;
@@ -164,31 +162,11 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     _descriptionController.text = workspace.description ?? '';
     _selectedModelId = workspace.defaultModelId;
     _paths = _readDirectories(workspace.directories);
-    _rawApproval = _decodeObject(workspace.approvalConfig);
     _rawRag = _decodeObject(workspace.ragConfig);
     _rawTools = _decodeObject(workspace.toolsConfig);
-    final bool legacyQuery = _readBool(_rawApproval, 'query', fallback: true);
-    final bool legacyMutation = _readBool(
-      _rawApproval,
-      'mutation',
-      fallback: true,
-    );
-    _approveCreate = _readBool(
-      _rawApproval,
-      'create',
-      fallback: legacyMutation,
-    );
-    _approveRead = _readBool(_rawApproval, 'read', fallback: legacyQuery);
-    _approveUpdate = _readBool(
-      _rawApproval,
-      'update',
-      fallback: legacyMutation,
-    );
-    _approveDelete = _readBool(
-      _rawApproval,
-      'delete',
-      fallback: legacyMutation,
-    );
+    _policy = ApprovalPolicy.parse(workspace.approvalConfig);
+    _remembered = null;
+    unawaited(_loadRemembered(workspace.uuid));
     _builtinEnabled = _readBool(_rawTools, 'builtin_enabled', fallback: true);
     _configuredEnabled = _readBool(
       _rawTools,
@@ -375,15 +353,44 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     }
   }
 
-  String _serializeApproval() {
-    final Map<String, dynamic> value = _deepCopy(_rawApproval)
-      ..remove('query')
-      ..remove('mutation')
-      ..['create'] = _approveCreate
-      ..['read'] = _approveRead
-      ..['update'] = _approveUpdate
-      ..['delete'] = _approveDelete;
-    return jsonEncode(value);
+  String _serializeApproval() => _policy.encode();
+
+  Future<void> _loadRemembered(String workspaceUuid) async {
+    final RestEngineClient? client = widget.controller.repository?.rest;
+    List<RememberedPermission> items = <RememberedPermission>[
+      for (final String name in _policy.remembered)
+        RememberedPermission(tool: name, operation: ''),
+    ];
+    if (client != null) {
+      try {
+        items = await client.listRememberedPermissions(workspaceUuid);
+      } on Object {
+        // Keep the names read from the stored policy.
+      }
+    }
+    if (!mounted || widget.workspace.uuid != workspaceUuid) return;
+    setState(() => _remembered = items);
+  }
+
+  Future<void> _revoke(RememberedPermission item) async {
+    final RestEngineClient? client = widget.controller.repository?.rest;
+    if (client == null) return;
+    final bool wasClean = _signature() == _savedSignature;
+    try {
+      await client.revokeRememberedPermission(widget.workspace.uuid, item.tool);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = error);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _policy = _policy.withoutTool(item.tool);
+      _remembered = <RememberedPermission>[
+        for (final RememberedPermission other in _remembered ?? const [])
+          if (other.tool != item.tool) other,
+      ];
+      if (wasClean) _savedSignature = _signature();
+    });
   }
 
   String _serializeTools() {
@@ -461,10 +468,7 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     'model': _selectedModelId,
     'paths': _paths,
     'rag': _rawRag,
-    'approveCreate': _approveCreate,
-    'approveRead': _approveRead,
-    'approveUpdate': _approveUpdate,
-    'approveDelete': _approveDelete,
+    'approval': _policy.encode(),
     'builtinEnabled': _builtinEnabled,
     'configuredEnabled': _configuredEnabled,
     'builtinGroups': _builtinGroups,
@@ -523,34 +527,13 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
                       AppFieldLabel('Default model'),
                       _buildModelPicker(),
                       _buildPathEditor(context, colors),
-                      AppFieldLabel('Require approval'),
-                      _switchRow(
-                        context,
-                        title: 'Create',
-                        value: _approveCreate,
-                        onChanged: (bool value) =>
-                            _change(() => _approveCreate = value),
-                      ),
-                      _switchRow(
-                        context,
-                        title: 'Read',
-                        value: _approveRead,
-                        onChanged: (bool value) =>
-                            _change(() => _approveRead = value),
-                      ),
-                      _switchRow(
-                        context,
-                        title: 'Update',
-                        value: _approveUpdate,
-                        onChanged: (bool value) =>
-                            _change(() => _approveUpdate = value),
-                      ),
-                      _switchRow(
-                        context,
-                        title: 'Delete',
-                        value: _approveDelete,
-                        onChanged: (bool value) =>
-                            _change(() => _approveDelete = value),
+                      ApprovalPolicyEditor(
+                        policy: _policy,
+                        enabled: !_isBusy,
+                        remembered: _remembered,
+                        onRevoke: _revoke,
+                        onChanged: (ApprovalPolicy value) =>
+                            _change(() => _policy = value),
                       ),
                       AppFieldLabel('Tool allow list'),
                       Text(
@@ -611,35 +594,38 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     );
   }
 
-  Widget _buildHeader(BuildContext context, ColorScheme colors) => Align(
-    alignment: Alignment.center,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 750),
-      // The workspace main panel header intentionally has no extra horizontal
-      // inset: its title and right-aligned actions should meet the same content
-      // edges as the widgets below it.
-      child: AppPanelHeader(
-        title: 'Edit workspace',
-        horizontalPadding: 0,
-        actions: <Widget>[
-          AppIconButton(
-            outlined: true,
-            tooltip: 'Delete workspace',
-            onPressed: _isBusy || !widget.controller.isConnected
-                ? null
-                : _confirmDelete,
-            destructive: true,
-            busy: _isDeleting,
-            icon: FluentIcons.delete_20_regular,
-          ),
-          AppIconButton(
-            outlined: true,
-            tooltip: 'Save workspace',
-            onPressed: _canSave ? _save : null,
-            busy: _isSaving,
-            icon: FluentIcons.save_20_regular,
-          ),
-        ],
+  Widget _buildHeader(BuildContext context, ColorScheme colors) => Padding(
+    // Shares the body's 24 dp side inset and 750-wide centred column so the
+    // title lines up with the content at any width (and never touches the
+    // panel border below the max column width).
+    padding: const EdgeInsets.symmetric(horizontal: 24),
+    child: Align(
+      alignment: Alignment.center,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 750),
+        child: AppPanelHeader(
+          title: 'Edit workspace',
+          horizontalPadding: 0,
+          actions: <Widget>[
+            AppIconButton(
+              outlined: true,
+              tooltip: 'Delete workspace',
+              onPressed: _isBusy || !widget.controller.isConnected
+                  ? null
+                  : _confirmDelete,
+              destructive: true,
+              busy: _isDeleting,
+              icon: FluentIcons.delete_20_regular,
+            ),
+            AppIconButton(
+              outlined: true,
+              tooltip: 'Save workspace',
+              onPressed: _canSave ? _save : null,
+              busy: _isSaving,
+              icon: FluentIcons.save_20_regular,
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -770,40 +756,6 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
       ),
     );
   }
-
-  Widget _switchRow(
-    BuildContext context, {
-    required String title,
-    String? subtitle,
-    required bool value,
-    required ValueChanged<bool> onChanged,
-  }) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 5),
-    child: Row(
-      children: <Widget>[
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(title),
-              if (subtitle != null)
-                Text(
-                  subtitle,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        AppSwitch(
-          value: value,
-          onChanged: _isBusy ? null : onChanged,
-          semanticLabel: title,
-        ),
-      ],
-    ),
-  );
 
   Widget _buildMetadata(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1017,33 +969,36 @@ final class _WorkspaceCreatePanelState extends State<_WorkspaceCreatePanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Align(
-            alignment: Alignment.center,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 750),
-              // The workspace main panel header intentionally has no extra horizontal
-              // inset: its title and right-aligned actions should meet the same content
-              // edges as the widgets below it.
-              child: AppPanelHeader(
-                title: 'New workspace',
-                horizontalPadding: 0,
-                actions: <Widget>[
-                  AppIconButton(
-                    outlined: true,
-                    tooltip: 'Cancel workspace creation',
-                    onPressed: _isCreating
-                        ? null
-                        : widget.controller.cancelWorkspaceCreation,
-                    icon: FluentIcons.dismiss_20_regular,
-                  ),
-                  AppIconButton(
-                    outlined: true,
-                    tooltip: 'Create workspace',
-                    onPressed: _canCreate ? _create : null,
-                    busy: _isCreating,
-                    icon: FluentIcons.add_20_regular,
-                  ),
-                ],
+          Padding(
+            // Shares the body's 24 dp side inset and 750-wide centred column
+            // so the title lines up with the content at any width (and never
+            // touches the panel border below the max column width).
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Align(
+              alignment: Alignment.center,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 750),
+                child: AppPanelHeader(
+                  title: 'New workspace',
+                  horizontalPadding: 0,
+                  actions: <Widget>[
+                    AppIconButton(
+                      outlined: true,
+                      tooltip: 'Cancel workspace creation',
+                      onPressed: _isCreating
+                          ? null
+                          : widget.controller.cancelWorkspaceCreation,
+                      icon: FluentIcons.dismiss_20_regular,
+                    ),
+                    AppIconButton(
+                      outlined: true,
+                      tooltip: 'Create workspace',
+                      onPressed: _canCreate ? _create : null,
+                      busy: _isCreating,
+                      icon: FluentIcons.add_20_regular,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

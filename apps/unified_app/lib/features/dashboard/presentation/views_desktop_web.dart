@@ -302,6 +302,9 @@ final class _DesktopWebDashboardViewState
                 onToolApproval: (bool approved) => unawaited(
                   widget.controller.respondToToolApproval(approved),
                 ),
+                onToolApprovalAlways: () => unawaited(
+                  widget.controller.respondToToolApproval(true, remember: true),
+                ),
                 oauth: widget.controller.pendingOAuth,
                 onOAuthOpen: () =>
                     unawaited(widget.controller.openOAuthSignIn()),
@@ -341,8 +344,8 @@ final class _DesktopWebDashboardViewState
                   edgePadding: edgePadding,
                 ),
                 threadsListVisible: widget.controller.threadsListVisible,
-                onToggleThreadsList: () => widget.controller
-                    .setThreadsListVisible(
+                onToggleThreadsList: () =>
+                    widget.controller.setThreadsListVisible(
                       !widget.controller.threadsListVisible,
                     ),
               );

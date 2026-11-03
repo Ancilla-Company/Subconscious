@@ -13,6 +13,7 @@ import '../../account/presentation/account_panel.dart';
 import '../../connection/engine_bootstrap.dart';
 import '../../connection/engine_connection_resolver.dart';
 import '../../dashboard/controller/dashboard_controller.dart';
+import '../../chat/input_mode_visuals.dart';
 import '../controller/settings_controller.dart';
 
 final class SettingsMainPanel extends StatelessWidget {
@@ -58,22 +59,45 @@ final class SettingsMainPanel extends StatelessWidget {
 }
 
 final class _SettingsBody extends StatelessWidget {
-  const _SettingsBody({required this.children});
+  const _SettingsBody({required this.title, required this.children});
 
+  /// The page title, shown in the shared [AppPanelHeader] fixed above the
+  /// scrolling body (flush to the content edge, no side padding).
+  final String title;
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(24, 28, 24, 32),
-    child: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 750),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: <Widget>[
+      // The header and the body share the same 24 dp side inset and 750-wide
+      // centred column, so the title lines up with the content at any width
+      // (flush to the column, not the panel edge). The header's own vertical
+      // space comes from AppPanelHeader, so no extra top padding here.
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 750),
+            child: AppPanelHeader(title: title, horizontalPadding: 0),
+          ),
         ),
       ),
-    ),
+      Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 750),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ],
   );
 }
 
@@ -114,8 +138,8 @@ final class _GeneralSettingsPage extends StatelessWidget {
           dashboardController.connectionStatus ==
           EngineConnectionStatus.disconnected;
       return _SettingsBody(
+        title: 'General Settings',
         children: <Widget>[
-          const AppSectionHeading(title: 'General Settings'),
           if (_supportsRemoteEngineConnection) ...<Widget>[
             const AppFieldLabel('Engine Connection'),
             _RemoteEngineConnectionForm(controller: dashboardController),
@@ -600,9 +624,9 @@ final class _ModelsSettingsPageState extends State<_ModelsSettingsPage> {
     );
     final bool hasOpenEditor = _isCreating || expandedModelExists;
     return _SettingsBody(
+      title: 'Models',
       children: <Widget>[
         _SettingsToolbar(
-          title: 'Models',
           reload: _reload,
           addLabel: 'New configuration',
           add: _startCreating,
@@ -660,7 +684,9 @@ final class _ModelsSettingsPageState extends State<_ModelsSettingsPage> {
   }
 }
 
-const List<String> _modelProviders = <String>[
+/// Shown only while the engine's provider list cannot be loaded, so the editor
+/// still works. The names resolve to the same providers as the loaded list.
+const List<String> _fallbackProviders = <String>[
   'Anthropic',
   'Bedrock',
   'Cerebras',
@@ -704,13 +730,40 @@ final class _ModelEditor extends StatefulWidget {
   State<_ModelEditor> createState() => _ModelEditorState();
 }
 
-const List<(String, String)> _capabilityChoices = <(String, String)>[
+/// What a model reads. Text is always supported, so it is not a choice.
+const List<(String, String)> _inputChoices = <(String, String)>[
+  ('vision', 'Accepts images'),
+  ('audio_input', 'Accepts audio'),
+  ('video_input', 'Accepts video'),
+  ('file_input', 'Accepts documents'),
+];
+
+const List<(String, String)> _voiceChoices = <(String, String)>[
   ('chat', 'Chat model'),
   ('speech_to_text', 'Speech to text (dictation)'),
   ('text_to_speech', 'Text to speech (read aloud)'),
   ('realtime', 'Realtime voice'),
-  ('audio_input', 'Accepts audio input'),
 ];
+
+/// Where the Browse button gets its models, if anywhere.
+enum _ModelSource { none, catalogue, endpoint }
+
+/// "128000" as "128K" and "1000000" as "1M", for a model's context window.
+String _compactTokens(int tokens) {
+  if (tokens >= 1000000) {
+    final String value = (tokens / 1000000).toStringAsFixed(1);
+    return '${value.endsWith('.0') ? value.substring(0, value.length - 2) : value}M';
+  }
+  if (tokens >= 1000) return '${(tokens / 1000).round()}K';
+  return '$tokens';
+}
+
+/// The engine's own message for a failed request, else the error as text.
+String _modelRequestMessage(Object error) {
+  if (error is EngineApiException) return error.engineMessage ?? '$error';
+  if (error is TimeoutException) return 'The request timed out.';
+  return '$error';
+}
 
 final class _ModelEditorState extends State<_ModelEditor> {
   late final TextEditingController _alias;
@@ -720,11 +773,18 @@ final class _ModelEditorState extends State<_ModelEditor> {
   late final TextEditingController _contextWindow;
   late String _provider;
 
+  /// The protocol of a custom endpoint. Other providers decide it themselves.
+  late ApiType _apiType;
+
   /// What the user says this model can do. A flag that is absent is left to
   /// the engine to infer (the 'Auto' choice).
   late Map<String, bool> _capabilities;
+
+  /// The model last chosen from a list, to show what it reads.
+  CatalogModel? _picked;
   String? _error;
   bool _isSubmitting = false;
+  bool _isBrowsing = false;
 
   @override
   void initState() {
@@ -739,6 +799,12 @@ final class _ModelEditorState extends State<_ModelEditor> {
       text: existing?.contextWindow?.toString(),
     );
     _provider = existing?.provider ?? 'OpenAI';
+    _apiType = existing?.apiType ?? ApiType.openai;
+    // The load notifies listeners, which must not happen while the tree is
+    // still being built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(widget.controller.loadCatalogProviders());
+    });
   }
 
   @override
@@ -751,6 +817,128 @@ final class _ModelEditorState extends State<_ModelEditor> {
     super.dispose();
   }
 
+  // ---- what the chosen provider means -------------------------------------
+
+  CatalogProviders? get _providers => widget.controller.catalogProviders;
+
+  /// The list entry for the chosen provider. A name the list does not know is
+  /// a custom endpoint, as it was before the list existed.
+  CatalogProvider? get _entry => _providers?.forName(_provider);
+
+  bool get _isCustom => _entry != null
+      ? _entry!.isCustom
+      : !_fallbackProviders.contains(_provider) || _provider == 'Custom';
+
+  /// The protocol the engine will use: the user's choice for a custom
+  /// endpoint, else the provider's own.
+  ApiType? get _effectiveApiType => _isCustom ? _apiType : _entry?.apiType;
+
+  String get _enteredBaseUrl => _baseUrl.text.trim();
+
+  /// The URL the engine would call: the typed one, else the provider's default.
+  String? get _resolvedBaseUrl =>
+      _enteredBaseUrl.isNotEmpty ? _enteredBaseUrl : _entry?.baseUrl;
+
+  _ModelSource get _source {
+    final CatalogProvider? entry = _entry;
+    if (entry != null &&
+        !entry.isCustom &&
+        entry.kind != 'local' &&
+        entry.inCatalog &&
+        entry.modelCount > 0 &&
+        _providers?.catalogAvailable == true) {
+      return _ModelSource.catalogue;
+    }
+    final ApiType? type = _effectiveApiType;
+    final bool speaksModelList =
+        type == ApiType.openai || type == ApiType.anthropic;
+    final bool hasUrl = (_resolvedBaseUrl ?? '').isNotEmpty;
+    return speaksModelList && hasUrl
+        ? _ModelSource.endpoint
+        : _ModelSource.none;
+  }
+
+  // ---- browsing models ----------------------------------------------------
+
+  String? _modelSubtitle(CatalogModel model) {
+    final bool named =
+        (model.displayName ?? '').trim().isNotEmpty &&
+        model.displayName != model.id;
+    final List<String> parts = <String>[
+      if (named) model.id,
+      if (model.contextWindow != null)
+        '${_compactTokens(model.contextWindow!)} context',
+      if (!model.matched) 'Not in the catalogue',
+    ];
+    return parts.isEmpty ? null : parts.join('  ·  ');
+  }
+
+  Future<void> _browse() async {
+    final _ModelSource source = _source;
+    final CatalogProvider? entry = _entry;
+    final ApiType? type = _effectiveApiType;
+    if (source == _ModelSource.none) return;
+    setState(() {
+      _error = null;
+      _isBrowsing = true;
+    });
+    final DashboardSettingsController controller = widget.controller;
+    try {
+      final CatalogModels models = source == _ModelSource.catalogue
+          ? await controller.searchCatalogModels(entry!)
+          : await controller.probeModelEndpoint(
+              apiType: type!,
+              baseUrl: _resolvedBaseUrl,
+              apiKey: _apiKey.text,
+              modelConfigId: widget.existing?.id,
+            );
+      if (!mounted) return;
+      setState(() => _isBrowsing = false);
+      CatalogModel? current;
+      for (final CatalogModel model in models.models) {
+        if (model.id == _model.text.trim()) current = model;
+      }
+      final CatalogModel? picked = await showAppOptionPicker<CatalogModel>(
+        context: context,
+        title: source == _ModelSource.catalogue
+            ? 'Models from ${entry!.displayName}'
+            : 'Models from your endpoint',
+        searchHint: 'Search models',
+        emptyMessage: 'This provider lists no models.',
+        selected: current,
+        options: <AppPickerOption<CatalogModel>>[
+          for (final CatalogModel model in models.models)
+            AppPickerOption<CatalogModel>(
+              value: model,
+              title: (model.displayName ?? '').trim().isEmpty
+                  ? model.id
+                  : model.displayName!,
+              subtitle: _modelSubtitle(model),
+              icons: inputModePickerIcons(model.inputModes),
+              searchText: model.id,
+            ),
+        ],
+      );
+      if (picked == null || !mounted) return;
+      setState(() {
+        _picked = picked;
+        _model.text = picked.id;
+        if (_contextWindow.text.trim().isEmpty &&
+            picked.contextWindow != null) {
+          _contextWindow.text = '${picked.contextWindow}';
+        }
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isBrowsing = false;
+        _error = _modelRequestMessage(error);
+      });
+    }
+  }
+
+  // ---- saving -------------------------------------------------------------
+
   Future<void> _save() async {
     final String contextText = _contextWindow.text.trim();
     final int? parsedContext = contextText.isEmpty
@@ -761,6 +949,20 @@ final class _ModelEditorState extends State<_ModelEditor> {
             (parsedContext == null || parsedContext <= 0))) {
       setState(
         () => _error = 'Model is required and context window must be positive.',
+      );
+      return;
+    }
+    if (_isCustom && _enteredBaseUrl.isEmpty) {
+      setState(() => _error = 'A custom endpoint needs a base URL.');
+      return;
+    }
+    if (_enteredBaseUrl.isNotEmpty &&
+        !RegExp(
+          r'^https?://',
+          caseSensitive: false,
+        ).hasMatch(_enteredBaseUrl)) {
+      setState(
+        () => _error = 'The base URL must start with http:// or https://.',
       );
       return;
     }
@@ -779,6 +981,8 @@ final class _ModelEditorState extends State<_ModelEditor> {
         apiKey: _nullIfEmpty(_apiKey.text),
         clearApiKey: false,
         capabilities: Map<String, bool>.unmodifiable(_capabilities),
+        apiType: _isCustom ? _apiType : null,
+        clearApiType: !_isCustom && widget.existing?.apiType != null,
       ),
     );
     if (!mounted) return;
@@ -813,95 +1017,219 @@ final class _ModelEditorState extends State<_ModelEditor> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: <Widget>[
-      AppTextField(
-        label: 'Alias',
-        controller: _alias,
-        enabled: !_isSubmitting,
-        hintText: 'Configuration name',
-      ),
-      AppDropdown(
-        label: 'Provider',
-        value: _modelProviders.contains(_provider) ? _provider : 'Custom',
-        options: _modelProviders,
-        enabled: !_isSubmitting,
-        onChanged: (String value) => setState(() => _provider = value),
-      ),
-      AppTextField(
-        label: 'Model',
-        controller: _model,
-        enabled: !_isSubmitting,
-        hintText: 'Model name',
-      ),
-      AppTextField(
-        label: 'API Key',
-        controller: _apiKey,
-        enabled: !_isSubmitting,
-        obscureText: true,
-        helperText: widget.existing?.hasApiKey ?? false
-            ? 'Leave blank to keep the saved API key.'
-            : 'Stored encrypted by the engine.',
-      ),
-      AppTextField(
-        label: 'Base URL',
-        controller: _baseUrl,
-        enabled: !_isSubmitting,
-        hintText: 'Optional endpoint URL',
-      ),
-      AppTextField(
-        label: 'Context Window (tokens)',
-        controller: _contextWindow,
-        enabled: !_isSubmitting,
-        keyboardType: TextInputType.number,
-        hintText: 'Optional token limit',
-      ),
-      const AppFieldLabel('Capabilities'),
-      const Text(
-        'Auto lets the engine decide from what it knows about the model. '
-        'Set a value only to correct it. Features such as dictation, read '
-        'aloud and realtime voice appear when a model supports them.',
-      ),
-      for (final (String flag, String label) in _capabilityChoices)
-        AppDropdown(
-          label: label,
-          value: switch (_capabilities[flag]) {
-            true => 'Yes',
-            false => 'No',
-            null => 'Auto',
-          },
-          options: const <String>['Auto', 'Yes', 'No'],
-          enabled: !_isSubmitting,
-          onChanged: (String value) => setState(() {
-            if (value == 'Auto') {
-              _capabilities.remove(flag);
-            } else {
-              _capabilities[flag] = value == 'Yes';
-            }
-          }),
-        ),
-      if (_error != null) AppFormError(error: _error!),
-      const SizedBox(height: 18),
-      AppButtonRow(
-        children: <Widget>[
-          if (widget.existing != null)
-            TextButton(
-              onPressed: _isSubmitting ? null : _delete,
-              child: const Text('Delete'),
-            ),
-          TextButton(
-            onPressed: _isSubmitting ? null : widget.onCancel,
-            child: const Text('Cancel'),
+  // ---- building -----------------------------------------------------------
+
+  Widget _capabilityDropdown(String flag, String label) => AppDropdown(
+    label: label,
+    value: switch (_capabilities[flag]) {
+      true => 'Yes',
+      false => 'No',
+      null => 'Auto',
+    },
+    options: const <String>['Auto', 'Yes', 'No'],
+    enabled: !_isSubmitting,
+    onChanged: (String value) => setState(() {
+      if (value == 'Auto') {
+        _capabilities.remove(flag);
+      } else {
+        _capabilities[flag] = value == 'Yes';
+      }
+    }),
+  );
+
+  Widget _modelField() {
+    final _ModelSource source = _source;
+    final bool listed = _picked != null && _picked!.id == _model.text.trim();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const AppFieldLabel('Model'),
+        AppFieldRow(
+          field: AppTextField(
+            controller: _model,
+            enabled: !_isSubmitting,
+            hintText: source == _ModelSource.none
+                ? 'Model name'
+                : 'Model name, or browse the list',
+            onChanged: (String _) => setState(() {}),
           ),
-          FilledButton(
-            onPressed: _isSubmitting ? null : _save,
-            child: Text(_isSubmitting ? 'Saving…' : 'Save'),
+          actions: <Widget>[
+            if (source != _ModelSource.none)
+              AppIconButton(
+                outlined: true,
+                busy: _isBrowsing,
+                tooltip: source == _ModelSource.catalogue
+                    ? 'Browse models'
+                    : 'Fetch models from the endpoint',
+                icon: FluentIcons.list_20_regular,
+                onPressed: _isSubmitting || _isBrowsing ? null : _browse,
+              ),
+          ],
+        ),
+        if (listed) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          _pickedSummary(_picked!),
+        ],
+      ],
+    );
+  }
+
+  /// What the chosen model reads, so the user can see it without opening the
+  /// capability list.
+  Widget _pickedSummary(CatalogModel model) {
+    final TextStyle? style = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    if (!model.matched) {
+      return Text(
+        'Not in the catalogue, so only text is assumed. Set what it accepts '
+        'below.',
+        style: style,
+      );
+    }
+    final Color color = Theme.of(context).colorScheme.onSurface;
+    return Wrap(
+      spacing: AppSpacing.control,
+      runSpacing: AppSpacing.control,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        Text('Reads', style: style),
+        for (final InputMode mode in model.inputModes)
+          Tooltip(
+            message: mode.label,
+            child: Icon(inputModeIcon(mode), size: 18, color: color),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.controller,
+    builder: (BuildContext context, Widget? _) {
+      final CatalogProviders? providers = _providers;
+      final List<String> providerNames = providers == null
+          ? _fallbackProviders
+          : <String>[
+              for (final CatalogProvider provider in providers.providers)
+                provider.displayName,
+            ];
+      final CatalogProvider? entry = _entry;
+      final String providerValue =
+          entry?.displayName ??
+          (_fallbackProviders.contains(_provider) ? _provider : 'Custom');
+      final String? defaultUrl = entry?.baseUrl;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          AppTextField(
+            label: 'Alias',
+            controller: _alias,
+            enabled: !_isSubmitting,
+            hintText: 'Configuration name',
+          ),
+          AppDropdown(
+            label: 'Provider',
+            value: providerValue,
+            options: providerNames,
+            enabled: !_isSubmitting,
+            onChanged: (String value) => setState(() {
+              _provider = value;
+              _picked = null;
+            }),
+          ),
+          if (_isCustom)
+            AppDropdown(
+              label: 'API type',
+              value: _apiType.label,
+              options: <String>[
+                for (final ApiType type in ApiType.custom) type.label,
+              ],
+              enabled: !_isSubmitting,
+              onChanged: (String value) => setState(() {
+                _apiType = ApiType.custom.firstWhere(
+                  (ApiType type) => type.label == value,
+                );
+                _picked = null;
+              }),
+            ),
+          AppTextField(
+            label: 'Base URL',
+            controller: _baseUrl,
+            enabled: !_isSubmitting,
+            keyboardType: TextInputType.url,
+            hintText: _isCustom
+                ? 'https://host/v1 (required)'
+                : defaultUrl != null
+                ? 'Default: $defaultUrl'
+                : 'Optional endpoint URL',
+            onChanged: (String _) => setState(() {}),
+          ),
+          AppTextField(
+            label: 'API Key',
+            controller: _apiKey,
+            enabled: !_isSubmitting,
+            obscureText: true,
+            helperText: widget.existing?.hasApiKey ?? false
+                ? 'Leave blank to keep the saved API key.'
+                : 'Stored encrypted by the engine.',
+          ),
+          _modelField(),
+          AppTextField(
+            label: 'Context Window (tokens)',
+            controller: _contextWindow,
+            enabled: !_isSubmitting,
+            keyboardType: TextInputType.number,
+            hintText: 'Optional token limit',
+          ),
+          AppDisclosure(
+            title: 'Advanced',
+            subtitle:
+                'Correct what the model accepts and which voice features it '
+                'offers. Most models work without changing these.',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const AppFieldLabel('Inputs'),
+                const Text(
+                  'Text is always supported. Auto lets the engine decide from '
+                  'what the model catalogue says about the model. Set a value '
+                  'only to correct it. The chat composer shows attach, audio '
+                  'and video controls for the inputs a model accepts.',
+                ),
+                for (final (String flag, String label) in _inputChoices)
+                  _capabilityDropdown(flag, label),
+                const AppFieldLabel('Chat and voice'),
+                const Text(
+                  'Features such as dictation, read aloud and realtime voice '
+                  'appear when a model supports them.',
+                ),
+                for (final (String flag, String label) in _voiceChoices)
+                  _capabilityDropdown(flag, label),
+              ],
+            ),
+          ),
+          if (_error != null) AppFormError(error: _error!),
+          const SizedBox(height: 18),
+          AppButtonRow(
+            children: <Widget>[
+              if (widget.existing != null)
+                TextButton(
+                  onPressed: _isSubmitting ? null : _delete,
+                  child: const Text('Delete'),
+                ),
+              TextButton(
+                onPressed: _isSubmitting ? null : widget.onCancel,
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: _isSubmitting ? null : _save,
+                child: Text(_isSubmitting ? 'Saving…' : 'Save'),
+              ),
+            ],
           ),
         ],
-      ),
-    ],
+      );
+    },
   );
 }
 
@@ -952,9 +1280,9 @@ final class _ToolsSettingsPageState extends State<_ToolsSettingsPage> {
     );
     final bool hasOpenEditor = _isCreating || expandedToolExists;
     return _SettingsBody(
+      title: 'Tools',
       children: <Widget>[
         _SettingsToolbar(
-          title: 'Tools',
           reload: _reload,
           addLabel: 'New tool',
           add: _startCreating,
@@ -1049,6 +1377,7 @@ final class _SettingsExpansionCard extends StatelessWidget {
     child: editor,
   );
 }
+
 const String _mcpToolLabel = 'MCP server';
 const String _cliToolLabel = 'Command line tool';
 const String _acpToolLabel = 'ACP agent';
@@ -1922,9 +2251,9 @@ final class _SkillsSettingsPageState extends State<_SkillsSettingsPage> {
     );
     final bool hasOpenEditor = _isCreating || expandedSkillExists;
     return _SettingsBody(
+      title: 'Skills',
       children: <Widget>[
         _SettingsToolbar(
-          title: 'Skills',
           reload: _reload,
           addLabel: 'New skill',
           add: _startCreating,
@@ -2184,7 +2513,10 @@ final class _AboutSettingsPage extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (BuildContext context, BoxConstraints constraints) =>
         SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 28, 24, 32),
+          // 10.5 top so the centred "About" title lines up vertically with the
+          // other panels' AppPanelHeader titles (a 48 dp header centres its
+          // title at 10.5).
+          padding: const EdgeInsets.fromLTRB(24, 10.5, 24, 32),
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
@@ -2284,13 +2616,11 @@ final class _AboutSettingsPage extends StatelessWidget {
 
 final class _SettingsToolbar extends StatelessWidget {
   const _SettingsToolbar({
-    required this.title,
     required this.addLabel,
     required this.add,
     this.reload,
   });
 
-  final String title;
   final String addLabel;
   final VoidCallback add;
   final VoidCallback? reload;
@@ -2298,31 +2628,21 @@ final class _SettingsToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 18),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    child: Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 10,
+      runSpacing: 8,
       children: <Widget>[
-        AppSectionHeading(title: title),
-        const SizedBox(height: 12),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 10,
-          runSpacing: 8,
-          children: <Widget>[
-            if (reload != null)
-              OutlinedButton.icon(
-                onPressed: reload,
-                icon: const Icon(
-                  FluentIcons.arrow_clockwise_20_regular,
-                  size: 16,
-                ),
-                label: const Text('Reload'),
-              ),
-            FilledButton.icon(
-              onPressed: add,
-              icon: const Icon(FluentIcons.add_20_regular, size: 16),
-              label: Text(addLabel),
-            ),
-          ],
+        if (reload != null)
+          OutlinedButton.icon(
+            onPressed: reload,
+            icon: const Icon(FluentIcons.arrow_clockwise_20_regular, size: 16),
+            label: const Text('Reload'),
+          ),
+        FilledButton.icon(
+          onPressed: add,
+          icon: const Icon(FluentIcons.add_20_regular, size: 16),
+          label: Text(addLabel),
         ),
       ],
     ),

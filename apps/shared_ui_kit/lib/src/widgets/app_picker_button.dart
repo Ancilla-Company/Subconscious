@@ -1,3 +1,4 @@
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 
 import '../tokens/app_radii.dart';
@@ -80,7 +81,7 @@ final class AppPickerButton<T> extends StatelessWidget {
                     style: theme.textTheme.labelMedium?.copyWith(color: color),
                   ),
                 ),
-                Icon(Icons.expand_more, size: 16, color: color),
+                Icon(FluentIcons.chevron_down_20_regular, size: 16, color: color),
               ],
             ),
           ),

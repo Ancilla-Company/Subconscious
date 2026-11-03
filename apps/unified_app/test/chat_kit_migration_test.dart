@@ -68,7 +68,6 @@ void main() {
           EngineChatPanel(
             provider: _provider(),
             isComposerEnabled: true,
-            borderlessComposer: true,
             minTouchTarget: 48,
           ),
         ),
@@ -129,7 +128,6 @@ void main() {
               EngineChatPanel(
                 provider: _provider(),
                 isComposerEnabled: true,
-                borderlessComposer: true,
                 minTouchTarget: 48,
                 toolApproval: request(remote: remote),
                 onToolApproval: (bool approved) => decision = approved,
@@ -150,7 +148,7 @@ void main() {
               findsOneWidget,
             );
           }
-          final Finder approve = find.text('Approve once');
+          final Finder approve = find.text('Allow once');
           expect(approve, findsOneWidget);
           // Fully on screen on a 360dp phone.
           final Rect rect = tester.getRect(approve);

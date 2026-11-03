@@ -1,3 +1,4 @@
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 
 import '../tokens/app_radii.dart';
@@ -118,12 +119,14 @@ final class AppTextField extends StatelessWidget {
       textInputAction: textInputAction,
       inputFormatters: inputFormatters,
       autofillHints: autofillHints,
-      // A fixed-height field fills its box. Without `expands` the field keeps
-      // its content height and sits at the top of the box, so a 32 dp value
-      // row drew a shorter field than the 32 dp button beside it.
-      expands: fixedHeight && !obscureText,
-      minLines: obscureText ? 1 : (fixedHeight ? null : minLines),
-      maxLines: obscureText ? 1 : (fixedHeight ? null : maxLines),
+      // A fixed-height field is a single-line value row: it stays on one line
+      // and scrolls horizontally rather than wrapping, so long values (a path,
+      // a token) never spill onto extra lines or past the border. It is
+      // centred in its [height] box by `textAlignVertical`. Other fields keep
+      // their own minLines/maxLines (a multi-line field wraps as before).
+      expands: false,
+      minLines: obscureText || fixedHeight ? 1 : minLines,
+      maxLines: obscureText || fixedHeight ? 1 : maxLines,
       maxLength: maxLength,
       textAlignVertical: fixedHeight ? TextAlignVertical.center : null,
       validator: validator,
@@ -141,6 +144,11 @@ final class AppTextField extends StatelessWidget {
             : const BoxConstraints(minWidth: 32, minHeight: 32),
         contentPadding: fixedHeight
             ? const EdgeInsets.symmetric(horizontal: 10)
+            // A text area (multi-line) drops its right content padding so its
+            // scrollbar sits flush against the field border. Single-line
+            // fields keep the theme default.
+            : (maxLines != 1 || (minLines ?? 1) != 1)
+            ? const EdgeInsets.fromLTRB(10, 8, 0, 8)
             : null,
       ),
     );
@@ -240,6 +248,10 @@ final class AppCompactDropdown<T> extends StatelessWidget {
 
   final T? value;
   final Widget? hint;
+
+  /// Horizontal inset around the label and chevron. Defaults to 8 dp on the
+  /// left and right so the chevron never sits against the button's edge; the
+  /// vertical fit is set by [height]. Keep both sides equal when overriding.
   final EdgeInsetsGeometry padding;
 
   /// Height of the button. Touch layouts pass their larger target (48).
@@ -478,7 +490,7 @@ final class _SelectField<T> extends StatelessWidget {
       child: Row(
         children: <Widget>[
           Expanded(child: selected ?? hint ?? const SizedBox.shrink()),
-          Icon(Icons.arrow_drop_down, color: arrow),
+          Icon(FluentIcons.chevron_down_20_regular, size: 16, color: arrow),
         ],
       ),
     );
@@ -501,7 +513,16 @@ final class _SelectField<T> extends StatelessWidget {
                 : InputDecorator(
                     isEmpty: false,
                     decoration: InputDecoration(enabled: enabled),
-                    child: content,
+                    // Match a text field's line box so the dropdown is the same
+                    // height as the other fields (a bare Row of text + chevron
+                    // is a few px shorter than a TextField's content).
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 24),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: content,
+                      ),
+                    ),
                   ),
           ),
         );

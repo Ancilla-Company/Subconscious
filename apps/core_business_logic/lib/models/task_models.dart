@@ -174,7 +174,11 @@ final class ToolApprovalRequested extends TaskEvent {
 
 /// `tool.approval.resolved`: another UI answered, so dismiss the prompt.
 final class ToolApprovalResolved extends TaskEvent {
-  const ToolApprovalResolved({required this.approvalId, this.decision, this.taskId});
+  const ToolApprovalResolved({
+    required this.approvalId,
+    this.decision,
+    this.taskId,
+  });
   final String approvalId;
   final String? decision;
   final String? taskId;
@@ -294,24 +298,28 @@ TaskEvent? parseTaskEvent(WireFrame frame) {
           peerNodeId: data['peer_node_id'] is String
               ? data['peer_node_id'] as String
               : null,
+          canRemember: data['can_remember'] == true,
         ),
         taskId: data['task_id'] is String ? data['task_id'] as String : id,
       );
     case 'oauth.request':
-      final OAuthAuthorization? authorization = OAuthAuthorization.tryParseFrame(
-        data,
-        turnId: frame.id,
-      );
+      final OAuthAuthorization? authorization =
+          OAuthAuthorization.tryParseFrame(data, turnId: frame.id);
       if (authorization == null) return null;
       return OAuthRequested(
         authorization,
-        taskId: data['task_id'] is String ? data['task_id'] as String : frame.id,
+        taskId: data['task_id'] is String
+            ? data['task_id'] as String
+            : frame.id,
       );
     case 'oauth.resolved':
       final Object? authId = data['auth_id'];
       final Object? toolUuid = data['tool_uuid'];
       final OAuthStatus? status = OAuthStatus.tryParse(data['status']);
-      if (authId is! String || authId.isEmpty || toolUuid is! String || status == null) {
+      if (authId is! String ||
+          authId.isEmpty ||
+          toolUuid is! String ||
+          status == null) {
         return null;
       }
       return OAuthResolved(
@@ -325,7 +333,9 @@ TaskEvent? parseTaskEvent(WireFrame frame) {
       if (approval is! String) return null;
       return ToolApprovalResolved(
         approvalId: approval,
-        decision: data['decision'] is String ? data['decision'] as String : null,
+        decision: data['decision'] is String
+            ? data['decision'] as String
+            : null,
         taskId: frame.id,
       );
   }
@@ -345,7 +355,9 @@ Map<String, dynamic> buildTaskSubmitData({
   ChatFileContext? fileContext,
 }) {
   if ((threadUuid == null) == (workspaceUuid == null)) {
-    throw ArgumentError('Exactly one of threadUuid or workspaceUuid is required.');
+    throw ArgumentError(
+      'Exactly one of threadUuid or workspaceUuid is required.',
+    );
   }
   if (content.trim().isEmpty) {
     throw ArgumentError('Task content must not be empty.');

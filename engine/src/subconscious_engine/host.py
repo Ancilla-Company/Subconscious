@@ -19,6 +19,7 @@ from .agents import AgentManager
 from .api import create_app
 from .auth import EngineAuthToken
 from .capabilities import CapabilityResolver, RemoteCapabilitySource
+from .catalog import CatalogClient
 from .background import BackgroundStatusIndicator, SystemTrayStatusIndicator
 from .config import EngineConfig
 from .configuration import EncryptedModelConfigurationStore
@@ -146,6 +147,13 @@ class EngineHost:
             credential_store=self.model_configuration_store,
             keyring_namespace=config.profile_id,
         )
+        # The model catalogue lives on the same server as accounts. It feeds the model
+        # picker and each model's input modes; an unreachable server only costs the
+        # catalogue layer, chat and the heuristics keep working.
+        self.catalog_client = CatalogClient(
+            config.resolved_account_server_url,
+            cache_file=config.resolved_data_directory / "catalog-cache.json",
+        )
         self.app = create_app(
             self.database,
             self.token,
@@ -165,9 +173,11 @@ class EngineHost:
                     or os.getenv("SUBCONSCIOUS_CAPABILITIES_TOKEN"),
                 )
                 if capabilities_url
-                else None
+                else None,
+                catalogue=self.catalog_client,
             ),
             dev_models=config.dev,
+            catalog_client=self.catalog_client,
         )
         hive = config.hive
         self.hive_service = HiveService(

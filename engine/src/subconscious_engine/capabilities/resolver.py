@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -24,6 +24,10 @@ _TTS = re.compile(r"(^|[-_/])tts|text-to-speech|kokoro|piper|xtts|speecht5|bark"
 _REALTIME = re.compile(r"realtime|gpt-live|voice-live")
 _AUDIO_CHAT = re.compile(r"gpt-4o(-mini)?-audio|audio-preview|gemini|omni|voxtral|ultravox")
 _VISION = re.compile(r"gpt-4o|gpt-4\.1|gpt-5|gemini|claude|llava|vision|pixtral|qwen.*vl")
+# Natively read video, and documents (PDF) sent as a file part. Only used when no catalogue
+# or override says otherwise; a miss means "needs an adapter", never "cannot attach".
+_VIDEO = re.compile(r"gemini")
+_FILE = re.compile(r"gpt-4o|gpt-4\.1|gpt-5|gemini|claude")
 
 
 def heuristic_capabilities(provider: str, model: str) -> ModelCapabilities:
@@ -47,6 +51,10 @@ def heuristic_capabilities(provider: str, model: str) -> ModelCapabilities:
         flags["audio_input"] = True
     if _VISION.search(name):
         flags["vision"] = True
+    if _VIDEO.search(name):
+        flags["video_input"] = True
+    if _FILE.search(name):
+        flags["file_input"] = True
     return ModelCapabilities(**flags, sources=["heuristic"] if flags else [])
 
 
@@ -58,6 +66,8 @@ _ALIASES: dict[str, tuple[str, ...]] = {
                      "supports_tool_choice", "function_calling", "tools"),
     "vision": ("vision", "supports_vision", "image_input"),
     "audio_input": ("audio_input", "audioInput", "supports_audio_input"),
+    "video_input": ("video_input", "videoInput", "supports_video_input"),
+    "file_input": ("file_input", "fileInput", "supports_file_input", "supports_pdf_input"),
     "audio_output": ("audio_output", "audioOutput", "supports_audio_output"),
     "speech_to_text": ("speech_to_text", "speechToText", "stt", "transcription"),
     "text_to_speech": ("text_to_speech", "textToSpeech", "tts", "speech"),
@@ -97,7 +107,10 @@ def adapt_remote_payload(payload: Any) -> ModelCapabilities | None:
                 flags[flag] = "audio" in [str(v).casefold() for v in values]
         inputs = modalities.get("input")
         if isinstance(inputs, (list, tuple)):
-            flags["vision"] = "image" in [str(v).casefold() for v in inputs]
+            names = [str(v).casefold() for v in inputs]
+            flags["vision"] = "image" in names
+            flags["video_input"] = "video" in names
+            flags["file_input"] = bool({"file", "document", "pdf"} & set(names))
     for flag, names in _ALIASES.items():
         for name in names:
             if isinstance(merged.get(name), bool):
@@ -189,16 +202,29 @@ class RemoteCapabilitySource:
 # --- resolver ---------------------------------------------------------------------------------
 
 
-class CapabilityResolver:
-    """Layers user override > remote service > built-in heuristics."""
+class CapabilitySource(Protocol):
+    async def lookup(self, provider: str, model: str) -> ModelCapabilities | None: ...
 
-    def __init__(self, remote: RemoteCapabilitySource | None = None) -> None:
+
+class CapabilityResolver:
+    """Layers user override > remote service > model catalogue > built-in heuristics."""
+
+    def __init__(
+        self,
+        remote: CapabilitySource | None = None,
+        catalogue: CapabilitySource | None = None,
+    ) -> None:
         self.remote = remote
+        self.catalogue = catalogue
 
     async def resolve(
         self, provider: str, model: str, override: Any = None
     ) -> ModelCapabilities:
         result = heuristic_capabilities(provider, model)
+        if self.catalogue is not None:
+            listed = await self.catalogue.lookup(provider, model)
+            if listed is not None:
+                result = result.overlaid_by(listed, "catalogue")
         if self.remote is not None:
             found = await self.remote.lookup(provider, model)
             if found is not None:

@@ -25,6 +25,8 @@ class ModelConfigurationDto(_ApiModel):
     has_api_key: bool = Field(alias="hasApiKey")
     # The user's explicit capability flags (a subset); the rest is inferred.
     capabilities: dict[str, bool] | None = None
+    # The wire protocol of the endpoint (openai, anthropic, ...). Null: decided by the provider.
+    api_type: str | None = Field(default=None, alias="apiType")
 
 
 class UpsertModelConfigurationRequest(_ApiModel):
@@ -43,6 +45,8 @@ class UpsertModelConfigurationRequest(_ApiModel):
     clear_api_key: bool = Field(default=False, alias="clearApiKey")
     # Explicit capability flags. Omit to keep what is stored; send {} to clear them.
     capabilities: dict[str, bool] | None = None
+    # Endpoint protocol. Omit to keep what is stored; send "" to clear it.
+    api_type: str | None = Field(default=None, alias="apiType")
 
 
 class ModelDto(_ApiModel):

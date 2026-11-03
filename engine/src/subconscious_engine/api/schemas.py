@@ -43,6 +43,7 @@ class ThreadDto(WireModel):
     description: str | None = None
     default_model_id: str | None = None
     tools_config: str | None = None
+    approval_config: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -53,6 +54,7 @@ class CreateThreadRequest(WireModel):
     description: str | None = None
     default_model_id: str | None = None
     tools_config: str | None = None
+    approval_config: str | None = None
 
 
 class UpdateThreadRequest(WireModel):
@@ -60,6 +62,19 @@ class UpdateThreadRequest(WireModel):
     description: str | None = None
     default_model_id: str | None = None
     tools_config: str | None = None
+    approval_config: str | None = None
+
+
+class AttachmentDto(WireModel):
+    """A file kept with a message; the bytes come from ``GET /api/v1/media/{id}``."""
+
+    id: str
+    name: str
+    media_type: str
+    kind: Literal["text", "document", "image", "audio", "video"]
+    size: int
+    duration_ms: int | None = None
+    transcript: str | None = None
 
 
 class MessageDto(WireModel):
@@ -68,6 +83,7 @@ class MessageDto(WireModel):
     role: Literal["user", "assistant", "system", "tool"]
     content: str
     created_at: datetime
+    attachments: list[AttachmentDto] = Field(default_factory=list)
 
 
 class SendMessageRequest(WireModel):

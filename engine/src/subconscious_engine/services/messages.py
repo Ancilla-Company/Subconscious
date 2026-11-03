@@ -6,8 +6,13 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from subconscious_engine.api.schemas import MessageDto, SendMessageRequest
-from subconscious_engine.storage.models import ConversationThread, Message, utc_now
+from subconscious_engine.api.schemas import AttachmentDto, MessageDto, SendMessageRequest
+from subconscious_engine.storage.models import ConversationThread, Message, MessageMedia, utc_now
+
+
+def attachment_dto(row: MessageMedia) -> AttachmentDto:
+    return AttachmentDto(id=row.uuid, name=row.name, media_type=row.media_type, kind=row.kind,
+                         size=row.size, duration_ms=row.duration_ms, transcript=row.transcript)
 
 
 def message_order() -> tuple[object, ...]:
@@ -27,7 +32,12 @@ class MessageService:
         rows = (await self.session.scalars(
             select(Message).where(Message.thread_id == thread.id, Message.deleted_at.is_(None))
             .order_by(*message_order()))).all()
-        return [self._dto(row, thread_uuid) for row in rows]
+        media: dict[int, list[AttachmentDto]] = {}
+        if rows:
+            for item in (await self.session.scalars(select(MessageMedia).where(
+                    MessageMedia.message_id.in_([row.id for row in rows])).order_by(MessageMedia.id))).all():
+                media.setdefault(item.message_id, []).append(attachment_dto(item))
+        return [self._dto(row, thread_uuid, media.get(row.id, [])) for row in rows]
 
     async def create(self, request: SendMessageRequest) -> MessageDto | None:
         thread = await self.session.scalar(select(ConversationThread).where(
@@ -41,7 +51,7 @@ class MessageService:
         return self._dto(row, thread.uuid)
 
     @staticmethod
-    def _dto(row: Message, thread_uuid: str) -> MessageDto:
+    def _dto(row: Message, thread_uuid: str, attachments: "list[AttachmentDto] | None" = None) -> MessageDto:
         role = cast(Literal["user", "assistant", "system", "tool"], row.role)
         return MessageDto(uuid=row.uuid, thread_uuid=thread_uuid, role=role,
-                          content=row.content, created_at=row.created_at)
+                          content=row.content, created_at=row.created_at, attachments=attachments or [])

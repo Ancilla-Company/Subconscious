@@ -1,13 +1,19 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'catalog_models.dart';
+import 'media_models.dart';
+
 DateTime? _dateTimeFromJson(Object? value) {
   if (value is! String || value.isEmpty) return null;
   return DateTime.tryParse(value)?.toUtc();
 }
 
 List<String> _stringListValue(Object? value) => value is List
-    ? <String>[for (final Object? item in value) if (item is String) item]
+    ? <String>[
+        for (final Object? item in value)
+          if (item is String) item,
+      ]
     : const <String>[];
 
 Map<String, String> _stringMapValue(Object? value) => value is Map
@@ -189,6 +195,7 @@ final class ChatMessage {
     required this.role,
     required this.content,
     this.createdAt,
+    this.attachments = const <MessageAttachment>[],
   });
   final String uuid;
   final String threadUuid;
@@ -196,18 +203,26 @@ final class ChatMessage {
   final String content;
   final DateTime? createdAt;
 
+  /// Files sent with the message, kept by the engine.
+  final List<MessageAttachment> attachments;
+
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
     uuid: json['uuid'] as String,
     threadUuid: json['threadUuid'] as String,
     role: json['role'] as String,
     content: json['content'] as String,
     createdAt: _dateTimeFromJson(json['createdAt']),
+    attachments: MessageAttachment.listFromJson(json['attachments']),
   );
   Map<String, dynamic> toJson() => <String, dynamic>{
     'uuid': uuid,
     'threadUuid': threadUuid,
     'role': role,
     'content': content,
+    if (attachments.isNotEmpty)
+      'attachments': <Map<String, dynamic>>[
+        for (final MessageAttachment item in attachments) item.toJson(),
+      ],
     if (_dateTimeToJson(createdAt) != null)
       'createdAt': _dateTimeToJson(createdAt),
   };
@@ -223,10 +238,13 @@ final class ModelCapabilities {
     this.toolCalling,
     this.vision,
     this.audioInput,
+    this.videoInput,
+    this.fileInput,
     this.audioOutput,
     this.speechToText,
     this.textToSpeech,
     this.realtime,
+    this.inputModes,
     this.sources = const <String>[],
   });
 
@@ -236,6 +254,8 @@ final class ModelCapabilities {
     'tool_calling',
     'vision',
     'audio_input',
+    'video_input',
+    'file_input',
     'audio_output',
     'speech_to_text',
     'text_to_speech',
@@ -246,15 +266,37 @@ final class ModelCapabilities {
   final bool? toolCalling;
   final bool? vision;
   final bool? audioInput;
+  final bool? videoInput;
+  final bool? fileInput;
   final bool? audioOutput;
   final bool? speechToText;
   final bool? textToSpeech;
   final bool? realtime;
+
+  /// What the engine says this model reads natively. Null from an older
+  /// engine, in which case the flags above are used.
+  final List<InputMode>? inputModes;
   final List<String> sources;
 
   /// False only when the engine says this is not a chat model (for example a
   /// transcription model), so it stays out of the chat model picker.
   bool get isChatModel => chat != false;
+
+  /// The inputs this model reads natively. Text is always first and always
+  /// there, whatever the flags say.
+  List<InputMode> get modes =>
+      inputModes ??
+      <InputMode>[
+        InputMode.text,
+        if (vision == true) InputMode.image,
+        if (audioInput == true) InputMode.audio,
+        if (videoInput == true) InputMode.video,
+        if (fileInput == true) InputMode.document,
+      ];
+
+  /// Whether the model reads this media type natively.
+  bool acceptsMediaType(String mediaType) =>
+      modes.contains(InputMode.forMediaType(mediaType));
   bool get canTranscribe => speechToText == true;
   bool get canSpeak => textToSpeech == true;
   bool get canRealtime => realtime == true;
@@ -271,10 +313,15 @@ final class ModelCapabilities {
       toolCalling: flag('tool_calling', 'toolCalling'),
       vision: flag('vision', 'vision'),
       audioInput: flag('audio_input', 'audioInput'),
+      videoInput: flag('video_input', 'videoInput'),
+      fileInput: flag('file_input', 'fileInput'),
       audioOutput: flag('audio_output', 'audioOutput'),
       speechToText: flag('speech_to_text', 'speechToText'),
       textToSpeech: flag('text_to_speech', 'textToSpeech'),
       realtime: flag('realtime', 'realtime'),
+      inputModes: (json['inputModes'] ?? json['input_modes']) is List
+          ? InputMode.listFromJson(json['inputModes'] ?? json['input_modes'])
+          : null,
       sources: sources is List
           ? sources.whereType<String>().toList(growable: false)
           : const <String>[],
@@ -429,19 +476,43 @@ final class ChatAttachment {
     required this.name,
     required this.mediaType,
     required this.bytes,
-  });
+  }) : mediaId = null,
+       sizeBytes = null,
+       durationMs = null;
+
+  /// A file already stored by the engine (see [RestEngineClient.uploadMedia]).
+  /// The message refers to it by id, so the bytes are not sent again.
+  const ChatAttachment.uploaded({
+    required this.id,
+    required this.name,
+    required this.mediaType,
+    required String this.mediaId,
+    required int this.sizeBytes,
+    this.durationMs,
+  }) : bytes = null;
 
   final String id;
   final String name;
   final String mediaType;
-  final Uint8List bytes;
 
-  Map<String, dynamic> toJson() => <String, dynamic>{
-    'id': id,
-    'name': name,
-    'media_type': mediaType,
-    'data': base64Encode(bytes),
-  };
+  /// The file's bytes when they travel inside the message; null once uploaded.
+  final Uint8List? bytes;
+  final String? mediaId;
+  final int? sizeBytes;
+  final int? durationMs;
+
+  bool get isUploaded => mediaId != null;
+  int get size => sizeBytes ?? bytes?.length ?? 0;
+  String get kind => MediaLimits.kindOf(mediaType);
+
+  Map<String, dynamic> toJson() => isUploaded
+      ? <String, dynamic>{'id': id, 'media_id': mediaId}
+      : <String, dynamic>{
+          'id': id,
+          'name': name,
+          'media_type': mediaType,
+          'data': base64Encode(bytes!),
+        };
 }
 
 final class ChatFileContext {
@@ -480,6 +551,7 @@ final class ToolApprovalRequest {
     this.remote = false,
     this.peerName,
     this.peerNodeId,
+    this.canRemember = false,
   });
 
   final String turnId;
@@ -493,6 +565,10 @@ final class ToolApprovalRequest {
   final bool remote;
   final String? peerName;
   final String? peerNodeId;
+
+  /// Whether the engine will remember an `Always allow` answer. It will not for
+  /// tools that must always ask (changing agents or tools, driving the UI).
+  final bool canRemember;
 }
 
 final class WireFrame {
@@ -589,6 +665,7 @@ final class ModelConfiguration {
     this.contextWindow,
     this.hasApiKey = false,
     this.capabilities,
+    this.apiType,
   });
   final String id;
   final String provider;
@@ -597,6 +674,10 @@ final class ModelConfiguration {
   final String? baseUrl;
   final int? contextWindow;
   final bool hasApiKey;
+
+  /// The endpoint's wire protocol, when the user chose one. Null means the
+  /// provider decides it.
+  final ApiType? apiType;
 
   /// The user's explicit capability flags only (snake_case keys).
   final Map<String, bool>? capabilities;
@@ -619,6 +700,7 @@ final class ModelConfiguration {
     baseUrl: _stringValue(json, 'baseUrl', 'base_url'),
     contextWindow: _intValue(json, 'contextWindow', 'context_window'),
     hasApiKey: _jsonValue(json, 'hasApiKey', 'has_api_key') as bool? ?? false,
+    apiType: ApiType.fromWire(_jsonValue(json, 'apiType', 'api_type')),
     capabilities: json['capabilities'] is Map
         ? <String, bool>{
             for (final MapEntry<dynamic, dynamic> entry
@@ -640,6 +722,8 @@ final class ModelConfigurationRequest {
     this.apiKey,
     this.clearApiKey = false,
     this.capabilities,
+    this.apiType,
+    this.clearApiType = false,
   });
   final String provider;
   final String model;
@@ -648,6 +732,12 @@ final class ModelConfigurationRequest {
   final int? contextWindow;
   final String? apiKey;
   final bool clearApiKey;
+
+  /// The endpoint's protocol. Null keeps what is stored.
+  final ApiType? apiType;
+
+  /// Removes a stored API type, so the provider decides again.
+  final bool clearApiType;
 
   /// Explicit flags to store; null keeps what is stored, `{}` clears them.
   final Map<String, bool>? capabilities;
@@ -661,6 +751,8 @@ final class ModelConfigurationRequest {
     if (apiKey != null) 'apiKey': apiKey,
     if (clearApiKey) 'clearApiKey': true,
     if (capabilities != null) 'capabilities': capabilities,
+    if (apiType != null) 'apiType': apiType!.wire,
+    if (apiType == null && clearApiType) 'apiType': '',
   };
 }
 
@@ -1266,7 +1358,8 @@ final class EngineProfile {
     return EngineProfile(id: id, switched: value['switched'] == true);
   }
 }
- class AccountSession {
+
+class AccountSession {
   const AccountSession({
     required this.authenticated,
     this.user,

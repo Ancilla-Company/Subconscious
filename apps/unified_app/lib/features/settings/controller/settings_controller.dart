@@ -362,6 +362,57 @@ final class DashboardSettingsController extends ChangeNotifier {
     }
   }
 
+  /// The providers a model can be set up with, or null until loaded. It is
+  /// always the engine's own list; the catalogue only adds model counts.
+  CatalogProviders? catalogProviders;
+  bool isLoadingCatalog = false;
+
+  /// Loads the provider list once; [force] reloads it (the Reload button).
+  /// A failure leaves [catalogProviders] as it was, and the editor then falls
+  /// back to typing the provider and model by hand.
+  Future<void> loadCatalogProviders({bool force = false}) async {
+    if (isLoadingCatalog || (catalogProviders != null && !force)) return;
+    isLoadingCatalog = true;
+    notifyListeners();
+    try {
+      catalogProviders = await _client.listCatalogProviders().timeout(
+        requestTimeout,
+      );
+    } on Object catch (error) {
+      // The editor works without the list; the model field stays free text.
+      debugPrint("Couldn't load the model provider list: $error");
+    } finally {
+      isLoadingCatalog = false;
+      notifyListeners();
+    }
+  }
+
+  /// Models the catalogue lists for [provider], optionally filtered. Throws
+  /// when the catalogue has no such provider or is unavailable.
+  Future<CatalogModels> searchCatalogModels(
+    CatalogProvider provider, {
+    String? query,
+    List<InputMode> inputModes = const <InputMode>[],
+  }) => _client
+      .listCatalogModels(provider.slug, query: query, inputModes: inputModes)
+      .timeout(requestTimeout);
+
+  /// Reads the models a custom endpoint serves. The key is used once by the
+  /// engine; pass [modelConfigId] to reuse the key of a saved configuration.
+  Future<CatalogModels> probeModelEndpoint({
+    required ApiType apiType,
+    String? baseUrl,
+    String? apiKey,
+    String? modelConfigId,
+  }) => _client
+      .probeModelEndpoint(
+        apiType: apiType,
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        modelConfigId: modelConfigId,
+      )
+      .timeout(const Duration(seconds: 12));
+
   Future<bool> saveModelConfiguration({
     ModelConfiguration? existing,
     required ModelConfigurationRequest request,

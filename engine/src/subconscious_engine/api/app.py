@@ -20,6 +20,8 @@ from subconscious_engine.account import (
 from subconscious_engine.agents import AgentManager
 from subconscious_engine.audio import AudioServices, audio_routes
 from subconscious_engine.capabilities import CapabilityResolver
+from subconscious_engine.media.routes import media_routes
+from subconscious_engine.catalog import CatalogClient
 from subconscious_engine.auth import BearerAuthMiddleware, EngineAuthToken
 from subconscious_engine.pairing import PairedClientStore, PairingService, RateLimiter
 from subconscious_engine.client_tools import ClientToolCatalog
@@ -37,6 +39,7 @@ from subconscious_engine.tools import ToolRegistry
 
 from .account_routes import account_routes
 from .agent_routes import agent_routes
+from .catalog_routes import catalog_routes
 from .event_routes import event_routes
 from .file_routes import file_routes
 from subconscious_engine.config import RemoteToolsConfig
@@ -60,6 +63,7 @@ from .thread_routes import (
 )
 from .oauth_routes import oauth_routes
 from .pair_routes import pair_routes
+from .permission_routes import permission_routes
 from .skill_routes import skill_routes
 from .tool_routes import tool_routes
 from .websocket import ClientRegistry, websocket_endpoint
@@ -102,6 +106,7 @@ def create_app(
     capability_resolver: CapabilityResolver | None = None,
     audio_services: AudioServices | None = None,
     dev_models: bool = False,
+    catalog_client: CatalogClient | None = None,
 ) -> Starlette:
     """Build the engine API. ``dev_models`` lists test-only models (Echo); dev engines only."""
     store = model_configuration_store or EncryptedModelConfigurationStore(
@@ -169,10 +174,13 @@ def create_app(
         Route("/api/v1/threads/{uuid}/messages", list_messages, methods=["GET"]),
         Route("/api/v1/messages", create_message, methods=["POST"]),
         Route("/api/v1/agui", agui, methods=["POST"]),
+        *permission_routes(),
         *file_routes(),
         *settings_routes(),
         *model_routes(),
+        *catalog_routes(),
         *audio_routes(),
+        *media_routes(),
         *tool_routes(),
         *oauth_routes(),
         *pair_routes(),
@@ -210,6 +218,7 @@ def create_app(
             "database": database,
             "model_configuration_store": store,
             "capability_resolver": capability_resolver or CapabilityResolver(),
+            "catalog_client": catalog_client,
             "audio_services": audio_services or AudioServices(),
             "event_bus": bus,
             "tool_registry": builtins,

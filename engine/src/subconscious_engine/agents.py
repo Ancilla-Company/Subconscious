@@ -7,8 +7,6 @@ from dataclasses import dataclass, replace
 from collections.abc import Awaitable, Callable, Collection, Sequence
 
 from pydantic_ai.models import Model
-from pydantic_ai.models.openai import OpenAIModel
-from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.bedrock import BedrockProvider
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai import (
@@ -31,6 +29,9 @@ from pydantic_ai.messages import (
 )
 
 from subconscious_engine.configuration.models import ModelConfig
+from subconscious_engine.model_providers import (
+    BEDROCK, build_model, configured_api_type, provider_spec,
+)
 from subconscious_engine.tool_events import (
     COMPLETED, FAILED, IN_PROGRESS, PENDING, TERMINAL_STATUSES, tool_call_event,
 )
@@ -209,17 +210,10 @@ class AgentManager:
 
     @staticmethod
     def _model(config: ModelConfig) -> Model:
-        provider_name = config.provider.casefold().replace("_", "-")
-        if provider_name == "bedrock":
+        spec = provider_spec(config.provider, configured_api_type(config.extra))
+        if spec is not None and spec.api_type == BEDROCK:
             return AgentManager._bedrock_model(config)
-
-        supported = {"openai", "openai-compatible", "openrouter", "ollama", "lmstudio", "vllm", "local"}
-        if provider_name not in supported:
-            raise ValueError(f"Unsupported Pydantic AI provider: {config.provider}")
-        if provider_name != "openai" and not config.base_url:
-            raise ValueError(f"Provider '{config.provider}' requires an OpenAI-compatible base URL.")
-        provider = OpenAIProvider(base_url=config.base_url, api_key=config.api_key or "not-required")
-        return OpenAIModel(config.model, provider=provider)
+        return build_model(config)
 
     @staticmethod
     def _bedrock_model(config: ModelConfig) -> BedrockConverseModel:

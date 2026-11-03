@@ -169,10 +169,9 @@ void main() {
         expect(form.appBarTheme.scrolledUnderElevation, 0);
         expect(form.appBarTheme.surfaceTintColor, Colors.transparent);
         expect(form.appBarTheme.backgroundColor, base.colorScheme.surface);
-        expect(
-          (form.appBarTheme.shape! as Border).bottom.color,
-          base.colorScheme.outlineVariant,
-        );
+        // The app bar has no bottom rule (removed so the mobile/extension
+        // header sits flush against the content below it).
+        expect(form.appBarTheme.shape, isNull);
       });
 
       testWidgets('input decoration covers disabled and error borders', (

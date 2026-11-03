@@ -57,5 +57,5 @@ class ThreadService:
     def _dto(row: ConversationThread, workspace: Workspace) -> ThreadDto:
         return ThreadDto(id=row.id, uuid=row.uuid, workspace_uuid=workspace.uuid, title=row.title,
                          description=row.description, default_model_id=row.default_model_id,
-                         tools_config=row.tools_config,
+                         tools_config=row.tools_config, approval_config=row.approval_config,
                          created_at=row.created_at, updated_at=row.updated_at)

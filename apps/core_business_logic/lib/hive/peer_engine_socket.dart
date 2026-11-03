@@ -118,12 +118,13 @@ final class PeerEngineSocket with TaskSocketMixin implements EngineSocket {
     required String turnId,
     required String approvalId,
     required bool approved,
+    bool remember = false,
   }) => send(
     type: 'tool.approval.response',
     id: turnId,
     data: <String, dynamic>{
       'approval_id': approvalId,
-      'decision': approved ? 'approve' : 'deny',
+      'decision': approved ? (remember ? 'approve_always' : 'approve') : 'deny',
     },
   );
 

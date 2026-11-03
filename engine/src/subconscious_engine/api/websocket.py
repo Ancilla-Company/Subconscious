@@ -3,7 +3,7 @@
 import asyncio
 import base64
 import binascii
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 import json
 import re
@@ -24,7 +24,7 @@ from subconscious_engine.audio.realtime import (
     realtime_url,
 )
 from subconscious_engine.audio.routes import capabilities_for
-from subconscious_engine.approval import ApprovalConfig, classify_operation
+from subconscious_engine.approval import ALLOW, ApprovalConfig, can_remember, classify_operation
 from subconscious_engine.client_tools import (
     MAX_GROUPS_PER_CONNECTION, ClientToolCatalog, ClientToolDefinition, ClientToolError,
     ClientToolGroup, is_schema_registration, parse_group, tool_enabled,
@@ -39,7 +39,11 @@ from subconscious_engine.services.configured_tools import NAME_SEPARATOR, unique
 from subconscious_engine.services.skills import (
     NONE_INDEX as NO_SKILLS_INDEX, SkillService, build_skills_index, read_skill_tool, select_skills,
 )
-from subconscious_engine.storage.models import ConversationThread, Message, Workspace, utc_now
+from subconscious_engine.media.adapt import plan_attachments
+from subconscious_engine.media.attach import media_ids, resolve_media
+from subconscious_engine.media.routes import store_for
+from subconscious_engine.services.messages import attachment_dto
+from subconscious_engine.storage.models import ConversationThread, Message, MessageMedia, Workspace, utc_now
 from subconscious_engine.tools import (
     ContextAttachment,
     ContextFile,
@@ -53,6 +57,9 @@ from ..client_identity import (
 from ..connection_log import connection_event, connection_problem
 from ..logging_setup import logged_suppress, spawn_logged
 _LOG = logging.getLogger(__name__)
+
+# How long a tool approval waits for an answer before it is denied.
+APPROVAL_TIMEOUT_SECONDS = 30 * 60
 
 
 _MAX_CONTEXT_FILES = 20
@@ -79,6 +86,9 @@ _BINARY_MEDIA_TYPES = {
     "audio/flac",
     "audio/aiff",
     "audio/aac",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
 }
 _UI_TOOL_NAMES = {
     "set_ui_theme_color",
@@ -145,6 +155,8 @@ def _parse_file_context(
     for index, raw in enumerate(attachments_value, start=1):
         if not isinstance(raw, dict):
             raise ValueError("file_context contains an invalid attachment.")
+        if "media_id" in raw:
+            continue  # an upload; _run_turn loads it from the media store
         name = raw.get("name")
         media_type = raw.get("media_type")
         encoded = raw.get("data")
@@ -170,7 +182,9 @@ def _parse_file_context(
     return active, tuple(tagged), tuple(attachments)
 
 
-def _prompt_with_file_context(content: str, context: ToolContext) -> str:
+def _prompt_with_file_context(
+    content: str, context: ToolContext, notes: Sequence[str] = ()
+) -> str:
     lines = ["Workspace context is available through the workspace_files tools."]
     if context.active_file is not None:
         lines.append(
@@ -186,6 +200,7 @@ def _prompt_with_file_context(content: str, context: ToolContext) -> str:
             f"Attachment: id={attachment.id}, name={attachment.name!r}, "
             f"mediaType={attachment.media_type!r}."
         )
+    lines.extend(notes)
     return f"{content}\n\n<subconscious-file-context>\n" + "\n".join(lines) + "\n</subconscious-file-context>"
 
 
@@ -348,6 +363,8 @@ class WebSocketSession:
         self.turns: list[_Turn] = []
         self.realtime: _RealtimeState | None = None
         self.pending: dict[str, tuple[str, asyncio.Future[bool]]] = {}
+        # Approval ids the user answered with "approve_always".
+        self.remember_pending: set[str] = set()
         self.pending_client_tools: dict[
             str, tuple[str, asyncio.Future[dict[str, Any]]]
         ] = {}
@@ -833,6 +850,9 @@ class WebSocketSession:
         if not isinstance(approval_id, str) or not isinstance(decision, str):
             await self._error("tool.approval.response requires approval_id and decision.")
             return
+        answer = decision.casefold()
+        # Other approval paths (remote tools, tasks) know only approve and deny.
+        legacy = "approve" if answer in {"approve", "approve_always"} else decision
         pending = self.pending.get(approval_id)
         if pending is None:
             remote = getattr(self.app.state, "remote_tools", None)
@@ -840,17 +860,19 @@ class WebSocketSession:
             if (
                 remote is not None
                 and getattr(self.socket, "link", None) is None
-                and remote.handle_approval(approval_id, decision)
+                and remote.handle_approval(approval_id, legacy)
             ):
                 return
             manager = self._tasks()
-            if manager is not None and await manager.handle_approval(self, turn_id, approval_id, decision):
+            if manager is not None and await manager.handle_approval(self, turn_id, approval_id, legacy):
                 return
             await self._error("Approval request was not found or has already completed.")
         elif turn_id is not None and turn_id != pending[0]:
             await self._error("Approval response does not belong to this chat turn.")
         elif not pending[1].done():
-            pending[1].set_result(decision.casefold() == "approve")
+            if answer == "approve_always":
+                self.remember_pending.add(approval_id)
+            pending[1].set_result(answer in {"approve", "approve_always"})
 
     def _client_catalog(self) -> ClientToolCatalog | None:
         catalog = getattr(self.app.state, "client_tool_catalog", None)
@@ -1211,6 +1233,17 @@ class WebSocketSession:
                 if not thread.title:
                     thread.title = self._title(content)
                 thread.updated_at = utc_now()
+                uploads: list[tuple[MessageMedia, ContextAttachment]] = []
+                if upload_ids := media_ids(data.get("file_context")):
+                    try:
+                        uploads = await resolve_media(
+                            session, store_for(self.app), upload_ids, already=len(attachments))
+                    except ValueError as error:
+                        _LOG.warning("api.websocket._run_turn: attachment refused: %s", error)
+                        message = str(error)
+                        await self._send("chat.error", {"thread_uuid": thread.uuid, "error": message}, turn_id)
+                        return "failed", message
+                    attachments = (*attachments, *(item for _, item in uploads))
                 user_message = await session.scalar(select(Message).where(Message.uuid == client_msg_uuid)) \
                     if client_msg_uuid else None
                 publish_user_message = user_message is None
@@ -1218,11 +1251,16 @@ class WebSocketSession:
                     user_message = Message(uuid=client_msg_uuid or str(uuid4()), thread_id=thread.id,
                                            role="user", content=content)
                     session.add(user_message)
+                if uploads:
+                    await session.flush()
+                    for row, _ in uploads:
+                        row.message_id = user_message.id
                 await session.commit()
                 if created_thread:
                     await self._publish_thread_created(thread, workspace)
                 if publish_user_message:
-                    await self._publish_message(user_message, thread_uuid)
+                    await self._publish_message(
+                        user_message, thread_uuid, [attachment_dto(row) for row, _ in uploads])
                 tools_enabled = data.get("tools_enabled", True) is not False
                 tools = []
                 # The skills index goes into the prompt as a non-empty string; the full text is
@@ -1239,9 +1277,8 @@ class WebSocketSession:
                 )
                 if tools_enabled:
                     tools_raw = merge_tool_config(workspace.tools_config, thread.tools_config)
-                    approval = ApprovalConfig.from_json(
-                        thread.approval_config or workspace.approval_config
-                    )
+                    # The thread only changes what it sets; the rest comes from the workspace.
+                    approval = ApprovalConfig.merged(workspace.approval_config, thread.approval_config)
                     tools = self.app.state.tool_registry.tools_for_config(
                         tools_raw,
                         tool_context,
@@ -1284,20 +1321,29 @@ class WebSocketSession:
                         tools.append(skill_tool)
                     tools.extend(self._client_group_tools(
                         turn_id, tools_raw, approval, {tool.name for tool in tools}))
+                    # Off removes a tool before the model sees it, and a tool the user set to
+                    # Allow or Ask by name follows that, whatever kind of tool it is.
+                    tools = approval.apply_to(tools)
                 tools.extend(self._ui_tools(turn_id))
                 agent_content: str | list[Any] = content
                 if (active_file is not None or tagged_files or attachments) and \
                         config.id.casefold() != "echo" and \
                         config.provider.casefold() != "subconscious":
-                    context_prompt = _prompt_with_file_context(content, tool_context)
+                    plan = await plan_attachments(
+                        self.app, config, attachments, _BINARY_MEDIA_TYPES, uploads=uploads)
+                    for row, item in uploads:
+                        if item.id in plan.transcripts:
+                            row.transcript = plan.transcripts[item.id]
+                    if plan.transcripts:
+                        await session.commit()
+                    context_prompt = _prompt_with_file_context(content, tool_context, plan.notes)
                     binary_parts = [
                         BinaryContent(
                             attachment.content,
                             media_type=attachment.media_type,
                             identifier=attachment.name,
                         )
-                        for attachment in attachments
-                        if attachment.media_type in _BINARY_MEDIA_TYPES
+                        for attachment in plan.native
                     ]
                     agent_content = [context_prompt, *binary_parts] \
                         if binary_parts else context_prompt
@@ -1438,14 +1484,42 @@ class WebSocketSession:
         approval_id = uuid4().hex
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.pending[approval_id] = (turn_id, future)
+        remembers = can_remember(call.tool_name)
         try:
             await self._send("tool.approval.request", {"approval_id": approval_id,
                 "thread_uuid": thread_uuid, "tool_name": call.tool_name,
-                "arguments": call.args_as_dict(), "operation": self.client_tool_operations.get(call.tool_name) or classify_operation(call.tool_name)}, turn_id)
-            return await future
+                "arguments": call.args_as_dict(), "can_remember": remembers,
+                "operation": self.client_tool_operations.get(call.tool_name) or classify_operation(call.tool_name)}, turn_id)
+            try:
+                approved = await asyncio.wait_for(future, APPROVAL_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                _LOG.warning("api.websocket._request_approval: no answer for %s; denied", call.tool_name)
+                await self._send("tool.approval.resolved",
+                                 {"approval_id": approval_id, "decision": "timeout"}, turn_id)
+                return False
+            if approved and remembers and approval_id in self.remember_pending:
+                await self._remember_allow(thread_uuid, call.tool_name)
+            return approved
         finally:
             self.pending.pop(approval_id, None)
+            self.remember_pending.discard(approval_id)
 
+    async def _remember_allow(self, thread_uuid: str, tool_name: str) -> None:
+        """Record "always allow" for a tool in the thread's workspace, where the user can revoke it."""
+        try:
+            async with self.app.state.database.session() as session:
+                thread = await session.scalar(select(ConversationThread).options(
+                    selectinload(ConversationThread.workspace)).where(ConversationThread.uuid == thread_uuid))
+                if thread is None or thread.workspace is None:
+                    return
+                workspace = thread.workspace
+                current = ApprovalConfig.merged(workspace.approval_config)
+                workspace.approval_config = current.with_tool(tool_name, ALLOW).to_json()
+                workspace.updated_at = utc_now()
+                await session.commit()
+        except Exception:
+            # The approval itself stands; only the memory of it is lost.
+            _LOG.exception("api.websocket._remember_allow: could not remember %s", tool_name)
     async def _publish_thread_created(
         self, thread: ConversationThread, workspace: Workspace
     ) -> None:
@@ -1459,13 +1533,17 @@ class WebSocketSession:
             "thread.created", data, exclude_client_id=self.client_id
         )
 
-    async def _publish_message(self, message: Message, thread_uuid: str) -> None:
-        data = {
+    async def _publish_message(
+        self, message: Message, thread_uuid: str, attachments: Sequence[Any] = ()
+    ) -> None:
+        data: dict[str, Any] = {
             "messageId": message.uuid,
             "threadId": thread_uuid,
             "role": message.role,
             "content": message.content,
         }
+        if attachments:
+            data["attachments"] = [item.model_dump(mode="json") for item in attachments]
         await self.app.state.event_bus.publish("message.created", data)
         await self.app.state.client_registry.broadcast(
             "message.created", data, exclude_client_id=self.client_id

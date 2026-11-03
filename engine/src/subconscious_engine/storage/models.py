@@ -96,6 +96,29 @@ class Message(SyncColumns, Base):
     thread: Mapped[ConversationThread] = relationship(back_populates="messages")
 
 
+class MessageMedia(Base):
+    """A file attached to a message. The bytes live in the blob store under ``sha256``.
+
+    ``message_id`` is empty from upload until the message that uses it is sent. Local only for now:
+    hive sync carries messages, not attachments.
+    """
+
+    __tablename__ = "message_media"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String, unique=True, default=new_uuid)
+    message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String)
+    media_type: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String, index=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    transcript: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
 class AppState(Base):
     __tablename__ = "app_state"
     __table_args__ = (UniqueConstraint("key", "tag", "client", name="uq_app_state_scope"),)

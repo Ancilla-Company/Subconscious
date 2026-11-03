@@ -3,7 +3,10 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../models/approval_policy.dart';
+import '../models/catalog_models.dart';
 import '../models/engine_models.dart';
+import '../models/media_models.dart';
 import '../models/task_models.dart';
 import 'engine_exception.dart';
 
@@ -317,6 +320,75 @@ final class RestEngineClient {
     return transcript;
   }
 
+  /// How much of each kind of file the engine accepts.
+  Future<MediaLimits> mediaLimits() async {
+    final dynamic body = await _request('GET', 'media/limits');
+    return body is Map<String, dynamic>
+        ? MediaLimits.fromJson(body)
+        : const MediaLimits();
+  }
+
+  /// Stores a file on the engine and returns it. A message then refers to it
+  /// by id (ChatAttachment.uploaded) instead of carrying the bytes.
+  Future<MessageAttachment> uploadMedia({
+    required String name,
+    required String mediaType,
+    required Uint8List bytes,
+    Duration? duration,
+  }) async {
+    final Uri uri = _baseUri
+        .resolve('media')
+        .replace(
+          queryParameters: <String, String>{
+            'name': name,
+            if (duration != null) 'durationMs': '${duration.inMilliseconds}',
+          },
+        );
+    final http.Request request = http.Request('POST', uri)
+      ..headers['Accept'] = 'application/json'
+      ..headers['Content-Type'] = mediaType
+      ..bodyBytes = bytes;
+    if (token.isNotEmpty) request.headers['Authorization'] = 'Bearer $token';
+    final http.StreamedResponse response = await _client.send(request);
+    final String text = await response.stream.bytesToString();
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw apiException(request, response, text);
+    }
+    final dynamic decoded = jsonDecode(text);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('The engine returned no file.');
+    }
+    return MessageAttachment.fromJson(decoded);
+  }
+
+  /// Removes an uploaded file that was never sent.
+  Future<void> deleteMedia(String id) => _delete('media/${_segment(id)}');
+
+  /// The bytes of a stored file.
+  Future<SpeechAudio> downloadMedia(String id) async {
+    final http.Request request = http.Request(
+      'GET',
+      _baseUri.resolve('media/${_segment(id)}'),
+    );
+    if (token.isNotEmpty) request.headers['Authorization'] = 'Bearer $token';
+    final http.StreamedResponse response = await _client.send(request);
+    final Uint8List bytes = await _readBounded(
+      response.stream,
+      128 * 1024 * 1024,
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw apiException(
+        request,
+        response,
+        utf8.decode(bytes, allowMalformed: true),
+      );
+    }
+    return SpeechAudio(
+      bytes,
+      response.headers['content-type'] ?? 'application/octet-stream',
+    );
+  }
+
   /// Synthesizes speech with a text-to-speech model.
   Future<SpeechAudio> synthesizeSpeech({
     required String modelId,
@@ -586,6 +658,66 @@ final class RestEngineClient {
   Future<void> deleteModelConfiguration(String id) =>
       _delete('model-configurations/${_segment(id)}');
 
+  /// The tools the user chose to always allow in a workspace.
+  Future<List<RememberedPermission>> listRememberedPermissions(
+    String workspaceUuid,
+  ) async => _getList(
+    'workspaces/${_segment(workspaceUuid)}/permissions',
+    RememberedPermission.fromJson,
+  );
+
+  /// Takes back an `Always allow`: the tool asks again from the next call.
+  Future<void> revokeRememberedPermission(String workspaceUuid, String tool) =>
+      _delete(
+        'workspaces/${_segment(workspaceUuid)}/permissions/${_segment(tool)}',
+      );
+
+  /// The providers the model catalogue lists, with the API type each needs.
+  Future<CatalogProviders> listCatalogProviders() async =>
+      CatalogProviders.fromJson(
+        await _getMap('catalog/providers', authenticate: true),
+      );
+
+  /// Models a catalogue provider offers. [inputModes] keeps only models that
+  /// read all of those inputs; [query] searches names and ids.
+  Future<CatalogModels> listCatalogModels(
+    String providerSlug, {
+    String? query,
+    List<InputMode> inputModes = const <InputMode>[],
+  }) async {
+    final Uri uri = _baseUri
+        .resolve('catalog/providers/${_segment(providerSlug)}/models')
+        .replace(
+          queryParameters: <String, dynamic>{
+            if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+            if (inputModes.isNotEmpty)
+              'input': <String>[
+                for (final InputMode mode in inputModes)
+                  if (mode != InputMode.text) mode.wire,
+              ],
+          },
+        );
+    return CatalogModels.fromJson(_mapResponse(await _requestUri('GET', uri)));
+  }
+
+  /// Asks a custom endpoint for the models it serves. The key is sent once and
+  /// never returned. For an existing configuration pass [modelConfigId] and
+  /// leave [apiKey] empty to reuse the stored key.
+  Future<CatalogModels> probeModelEndpoint({
+    required ApiType apiType,
+    String? baseUrl,
+    String? apiKey,
+    String? modelConfigId,
+  }) async => CatalogModels.fromJson(
+    await _sendMap('POST', 'catalog/probe', <String, dynamic>{
+      'apiType': apiType.wire,
+      if (baseUrl != null && baseUrl.trim().isNotEmpty)
+        'baseUrl': baseUrl.trim(),
+      if (apiKey != null && apiKey.isNotEmpty) 'apiKey': apiKey,
+      if (modelConfigId != null) 'modelConfigId': modelConfigId,
+    }),
+  );
+
   Future<ToolCatalog> listToolCatalog() async =>
       ToolCatalog.fromJson(await _getMap('tools/catalog', authenticate: true));
   Future<List<ToolRegistryEntry>> listTools() async =>
@@ -679,12 +811,11 @@ final class RestEngineClient {
 
   /// The agents of the account. With [workspaceUuid] only the account-wide
   /// ones and that workspace's.
-  Future<List<AgentInfo>> listAgents({String? workspaceUuid}) async =>
-      _getList(
-        'agents',
-        AgentInfo.fromJson,
-        query: <String, String>{'workspaceUuid': ?workspaceUuid},
-      );
+  Future<List<AgentInfo>> listAgents({String? workspaceUuid}) async => _getList(
+    'agents',
+    AgentInfo.fromJson,
+    query: <String, String>{'workspaceUuid': ?workspaceUuid},
+  );
   Future<AgentInfo> getAgent(String uuid) async => AgentInfo.fromJson(
     await _getMap('agents/${_segment(uuid)}', authenticate: true),
   );
@@ -865,10 +996,23 @@ final class RestEngineClient {
     Object? body,
     Map<String, String> query = const <String, String>{},
     bool authenticate = true,
-  }) async {
-    final Uri uri = _baseUri
+  }) => _requestUri(
+    method,
+    _baseUri
         .resolve(path)
-        .replace(queryParameters: query.isEmpty ? null : query);
+        .replace(queryParameters: query.isEmpty ? null : query),
+    body: body,
+    authenticate: authenticate,
+  );
+
+  /// Like [_request] for a URI that is already complete, for example one with
+  /// repeated query parameters.
+  Future<dynamic> _requestUri(
+    String method,
+    Uri uri, {
+    Object? body,
+    bool authenticate = true,
+  }) async {
     final http.Request request = http.Request(method, uri);
     request.headers['Accept'] = 'application/json';
     if (authenticate && token.isNotEmpty)

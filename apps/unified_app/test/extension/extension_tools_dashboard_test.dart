@@ -54,6 +54,7 @@ final class _FakeSocket implements EngineSocket {
     required String turnId,
     required String approvalId,
     required bool approved,
+    bool remember = false,
   }) => approvals.add((approvalId, approved));
   @override
   Future<void> close() async => connected = false;

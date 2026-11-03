@@ -148,12 +148,18 @@ def _migration_5_agents(connection: Connection) -> None:
     Base.metadata.tables["agents"].create(connection, checkfirst=True)
 
 
+def _migration_6_message_media(connection: Connection) -> None:
+    """``message_media``: files attached to messages (bytes are in the blob store)."""
+    Base.metadata.tables["message_media"].create(connection, checkfirst=True)
+
+
 MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (1, "hive_sync", _migration_1_hive_sync),
     (2, "remote_tool_audit", _migration_2_remote_tool_audit),
     (3, "app_state_client_scope", _migration_3_app_state_client_scope),
     (4, "tool_registry_config", _migration_4_tool_registry_config),
     (5, "agents", _migration_5_agents),
+    (6, "message_media", _migration_6_message_media),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

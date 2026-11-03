@@ -9,25 +9,33 @@ import 'package:flutter/foundation.dart';
 enum EngineChatMessageOrigin { user, assistant, system, tool }
 
 final class EngineChatMessage {
-  EngineChatMessage.user(String text)
-    : origin = EngineChatMessageOrigin.user,
-      _text = text;
+  EngineChatMessage.user(
+    String text, {
+    this.attachments = const <core.MessageAttachment>[],
+  }) : origin = EngineChatMessageOrigin.user,
+       _text = text;
 
   EngineChatMessage.assistant([String text = ''])
     : origin = EngineChatMessageOrigin.assistant,
+      attachments = const <core.MessageAttachment>[],
       _text = text;
 
   EngineChatMessage.system(String text)
     : origin = EngineChatMessageOrigin.system,
+      attachments = const <core.MessageAttachment>[],
       _text = text;
 
   EngineChatMessage.tool(core.ToolCallInfo call)
     : origin = EngineChatMessageOrigin.tool,
+      attachments = const <core.MessageAttachment>[],
       toolCall = call,
       _text = '';
 
   final EngineChatMessageOrigin origin;
   String _text;
+
+  /// Files sent with a user message.
+  final List<core.MessageAttachment> attachments;
 
   /// The tool call of a [EngineChatMessageOrigin.tool] entry.
   core.ToolCallInfo? toolCall;
@@ -50,6 +58,21 @@ final class EngineChatMessage {
 
   void append(String value) => _text += value;
 }
+
+/// How a message just sent shows its files before the engine's copy is loaded.
+List<core.MessageAttachment> _attachmentsOf(core.ChatFileContext? context) =>
+    <core.MessageAttachment>[
+      for (final core.ChatAttachment item
+          in context?.attachments ?? const <core.ChatAttachment>[])
+        core.MessageAttachment(
+          id: item.mediaId ?? item.id,
+          name: item.name,
+          mediaType: item.mediaType,
+          kind: item.kind,
+          size: item.size,
+          durationMs: item.durationMs,
+        ),
+    ];
 
 final class EngineLlmProvider extends ChangeNotifier {
   EngineLlmProvider({
@@ -193,7 +216,10 @@ final class EngineLlmProvider extends ChangeNotifier {
     for (final core.ChatMessage message in messages) {
       if (running && !known.contains(message.uuid)) continue;
       final EngineChatMessage? converted = switch (message.role.toLowerCase()) {
-        'user' => EngineChatMessage.user(message.content),
+        'user' => EngineChatMessage.user(
+          message.content,
+          attachments: message.attachments,
+        ),
         'assistant' => EngineChatMessage.assistant(message.content),
         'system' => EngineChatMessage.system(message.content),
         'tool' => switch (core.ToolCallInfo.tryParseRecord(
@@ -232,7 +258,8 @@ final class EngineLlmProvider extends ChangeNotifier {
 
   /// The last reply bubble of the turn; it gets the timing and token counts.
   EngineChatMessage? _lastBubble;
-  final Map<String, EngineChatMessage> _toolCards = <String, EngineChatMessage>{};
+  final Map<String, EngineChatMessage> _toolCards =
+      <String, EngineChatMessage>{};
 
   EngineChatMessage _startBubble() {
     final EngineChatMessage bubble = EngineChatMessage.assistant()
@@ -307,7 +334,10 @@ final class EngineLlmProvider extends ChangeNotifier {
     String prompt, {
     core.ChatFileContext? fileContext,
   }) async* {
-    final EngineChatMessage user = EngineChatMessage.user(prompt);
+    final EngineChatMessage user = EngineChatMessage.user(
+      prompt,
+      attachments: _attachmentsOf(fileContext),
+    );
     _history.add(user);
     _timestamps[user] = DateTime.now();
     _activeTurns++;
