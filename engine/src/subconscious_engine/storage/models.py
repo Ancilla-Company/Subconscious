@@ -167,6 +167,48 @@ class SkillRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
 
 
+class PluginRecord(Base):
+    """An installed plugin: a folder of HTML/JS rendered in a sandboxed web view.
+
+    Installation is account-global. ``source_type`` is ``folder`` (referenced in place),
+    ``zip`` (uploaded bytes) or ``url`` (fetched ``.zip``); for ``zip``/``url`` the package
+    is materialised into ``install_dir`` under the engine data directory. ``manifest`` caches
+    the parsed ``plugin.json`` as JSON text. Local to this engine (not hive-synced).
+    """
+
+    __tablename__ = "plugins"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String, unique=True, default=new_uuid)
+    plugin_id: Mapped[str] = mapped_column(String, unique=True)
+    name: Mapped[str] = mapped_column(String)
+    source_type: Mapped[str] = mapped_column(String, default="folder")
+    source: Mapped[str | None] = mapped_column(Text)
+    install_dir: Mapped[str] = mapped_column(Text)
+    manifest: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class PluginDataRecord(Base):
+    """A plugin's harness key/value storage. ``workspace_uuid`` NULL means global (visible in
+    every workspace); a value scopes the record to that workspace. Reads union global and the
+    active workspace, so the "all workspaces" view sees every record for the plugin."""
+
+    __tablename__ = "plugin_data"
+    __table_args__ = (
+        UniqueConstraint("plugin_uuid", "workspace_uuid", "key", name="uq_plugin_data_scope_key"),
+        Index("ix_plugin_data_plugin", "plugin_uuid"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plugin_uuid: Mapped[str] = mapped_column(String)
+    workspace_uuid: Mapped[str | None] = mapped_column(String)
+    key: Mapped[str] = mapped_column(String)
+    value: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
 class AgentRecord(Base):
     """A reusable assistant profile: instructions, model, tools and permissions.
 

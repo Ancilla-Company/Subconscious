@@ -22,7 +22,15 @@ enum EngineConnectionStatus { disconnected, connecting, connected }
 /// The sections of the sidebar. [chat] is only the phone layout's chat page: the
 /// wide layouts always show the chat panel beside the sections, never select
 /// it, and keep showing [DashboardController.contextSection] when it is.
-enum DashboardSection { chat, threads, workspaces, agents, files, settings }
+enum DashboardSection {
+  chat,
+  threads,
+  workspaces,
+  agents,
+  files,
+  plugins,
+  settings,
+}
 
 final class WorkspaceDirectoryRoot {
   const WorkspaceDirectoryRoot({required this.index, required this.path});
@@ -165,6 +173,18 @@ final class DashboardController extends ChangeNotifier {
   String? _explicitToken;
 
   EngineRepository? get repository => _repository;
+
+  /// The engine's `/api/v1/` base, when connected. A plugin web view uses this
+  /// (with [engineToken]) to load its package files from the engine.
+  Uri? get engineBaseUri => _repository?.rest.baseUri;
+
+  /// The bearer token a plugin web view attaches when loading engine-served
+  /// plugin files.
+  String? get engineToken => _repository?.rest.token;
+
+  /// The plugin whose main view the plugins section is showing, if any.
+  String? selectedPluginUuid;
+
   Uri? get explicitEndpoint => _explicitEndpoint;
   String? get explicitHost => _explicitEndpoint?.host;
   String? get explicitPort => _explicitEndpoint == null
@@ -670,6 +690,9 @@ final class DashboardController extends ChangeNotifier {
         settings.showAgent();
       case DashboardSection.files:
         settings.showFiles();
+      case DashboardSection.plugins:
+        settings.showPlugins();
+        unawaited(settings.loadPlugins());
       case DashboardSection.settings:
         settings.showSettings();
     }
@@ -718,6 +741,44 @@ final class DashboardController extends ChangeNotifier {
     _markNavigationChanged();
     notifyListeners();
   }
+
+  /// Shows a plugin's main view in the main panel. Passing null clears the
+  /// selection (the panel then prompts to pick a plugin).
+  void selectPlugin(String? uuid) {
+    selectedPluginUuid = uuid;
+    selectedSection = DashboardSection.plugins;
+    accountShortcutSelected = false;
+    settings.showPlugins();
+    _markNavigationChanged();
+    notifyListeners();
+  }
+
+  /// The active plugin, when the plugins section is showing one.
+  PluginEntry? get activePlugin {
+    final String? uuid = selectedPluginUuid;
+    if (uuid == null) return null;
+    for (final PluginEntry plugin in settings.plugins) {
+      if (plugin.uuid == uuid) return plugin;
+    }
+    return null;
+  }
+
+  /// False when the current section cannot use a context panel at all — a
+  /// plugin that declares no context view. The panel is hidden and its toggle
+  /// is inert, so there is never an empty context panel.
+  bool get canShowContextPanel {
+    if (selectedSection == DashboardSection.plugins) {
+      final PluginEntry? plugin = activePlugin;
+      return plugin != null && plugin.hasContextView;
+    }
+    return true;
+  }
+
+  /// Whether the context panel should actually show: the user's
+  /// [contextPanelVisible] preference, gated by [canShowContextPanel], without
+  /// changing the stored preference.
+  bool get effectiveContextPanelVisible =>
+      contextPanelVisible && canShowContextPanel;
 
   void openAccountShortcut() {
     selectedSection = DashboardSection.settings;
@@ -1005,6 +1066,16 @@ final class DashboardController extends ChangeNotifier {
     _filesWorkspaceUuid = _stringValue(files['workspaceUuid']);
     _filesRootIndex = _nonNegativeIntValue(files['rootIndex']);
     _filesPath = _stringValue(files['path']);
+    selectedPluginUuid = _stringValue(
+      _objectValue(sections['plugins'])['pluginUuid'],
+    );
+    // The plugins section only makes sense with a selected plugin; plugins load
+    // asynchronously after connect, so land on chat now and let the engine
+    // event restore the plugin (if it still exists) via _restoreSelectedPlugin.
+    if (selectedSection == DashboardSection.plugins &&
+        selectedPluginUuid == null) {
+      selectedSection = DashboardSection.chat;
+    }
     settings.activePage = legacyAccountSection
         ? SettingsPage.account
         : _enumValue(SettingsPage.values, settingsState['page']) ??
@@ -1096,6 +1167,9 @@ final class DashboardController extends ChangeNotifier {
         if (_filesPath != null) 'path': _filesPath,
       },
       'settings': <String, dynamic>{'page': settings.activePage.name},
+      'plugins': <String, dynamic>{
+        if (selectedPluginUuid != null) 'pluginUuid': selectedPluginUuid,
+      },
     },
     'fileViewer': <String, dynamic>{
       for (final MapEntry<String, _WorkspaceViewerState> entry
@@ -2323,6 +2397,33 @@ final class DashboardController extends ChangeNotifier {
       notifyListeners();
     }
     unawaited(loadAgents());
+    // Installed plugins appear as their own rail icons, so load them on connect.
+    // Once loaded, drop a restored plugin selection that no longer resolves.
+    unawaited(settings.loadPlugins().then((_) => _restoreSelectedPlugin()));
+  }
+
+  /// After plugins load, confirm a restored (or current) plugin selection still
+  /// exists; if not, clear it and leave the plugins section for the chat.
+  void _restoreSelectedPlugin() {
+    final String? uuid = selectedPluginUuid;
+    if (uuid == null) return;
+    final bool exists = settings.plugins.any(
+      (PluginEntry plugin) =>
+          plugin.uuid == uuid && plugin.enabled && plugin.valid,
+    );
+    if (exists) {
+      // Re-run the main/context builders now that the plugin is available.
+      if (selectedSection == DashboardSection.plugins) notifyListeners();
+      return;
+    }
+    // Only drop the selection when a load actually succeeded and the plugin is
+    // genuinely gone — never because the list failed to load or hasn't yet.
+    if (!settings.hasLoadedPlugins) return;
+    selectedPluginUuid = null;
+    _markNavigationChanged();
+    if (selectedSection == DashboardSection.plugins) {
+      unawaited(activateSection(DashboardSection.chat));
+    }
   }
 
   Future<void> selectWorkspace(

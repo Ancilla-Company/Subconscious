@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'dart:convert';
+
 import 'package:core_business_logic/core_business_logic.dart';
+import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +17,7 @@ import '../../connection/engine_bootstrap.dart';
 import '../../connection/engine_connection_resolver.dart';
 import '../../dashboard/controller/dashboard_controller.dart';
 import '../../chat/input_mode_visuals.dart';
+import '../../plugins/presentation/plugin_view.dart';
 import '../controller/settings_controller.dart';
 
 final class SettingsMainPanel extends StatelessWidget {
@@ -44,6 +48,7 @@ final class SettingsMainPanel extends StatelessWidget {
             SettingsPage.models => _ModelsSettingsPage(controller: controller),
             SettingsPage.tools => _ToolsSettingsPage(controller: controller),
             SettingsPage.skills => _SkillsSettingsPage(controller: controller),
+            SettingsPage.plugins => _PluginsSettingsPage(controller: controller),
             SettingsPage.account => AccountPanel(
               controller: accountController,
               lanAccess: _supportsRemoteEngineConnection
@@ -2175,6 +2180,484 @@ final class _ToolEditorState extends State<_ToolEditor> {
         ),
         if (testResult != null) _testResult(testResult),
       ],
+    );
+  }
+}
+
+/// The Plugins settings page: install plugins from a folder, a zip file or a
+/// zip URL, enable/disable them, and remove them. Plugins are installed once
+/// and usable in any workspace.
+final class _PluginsSettingsPage extends StatefulWidget {
+  const _PluginsSettingsPage({required this.controller});
+
+  final DashboardSettingsController controller;
+
+  @override
+  State<_PluginsSettingsPage> createState() => _PluginsSettingsPageState();
+}
+
+final class _PluginsSettingsPageState extends State<_PluginsSettingsPage> {
+  String? _expandedPluginUuid;
+  bool _isCreating = false;
+
+  void _startCreating() {
+    setState(() {
+      _isCreating = true;
+      _expandedPluginUuid = null;
+    });
+  }
+
+  void _togglePlugin(String uuid) {
+    setState(() {
+      _isCreating = false;
+      _expandedPluginUuid = _expandedPluginUuid == uuid ? null : uuid;
+    });
+  }
+
+  void _closeEditor() {
+    if (!mounted) return;
+    setState(() {
+      _isCreating = false;
+      _expandedPluginUuid = null;
+    });
+  }
+
+  Future<void> _reload() async {
+    _closeEditor();
+    await widget.controller.loadPlugins();
+  }
+
+  static String _subtitle(PluginEntry plugin) => <String>[
+    switch (plugin.sourceType) {
+      'folder' => 'Folder',
+      'zip' => 'Zip',
+      'url' => 'URL',
+      _ => plugin.sourceType,
+    },
+    if ((plugin.version ?? '').trim().isNotEmpty) 'v${plugin.version!.trim()}',
+    if ((plugin.description ?? '').trim().isNotEmpty) plugin.description!.trim(),
+  ].join(' · ');
+
+  static String? _trailing(PluginEntry plugin) => switch ((
+    plugin.enabled,
+    plugin.valid,
+  )) {
+    (true, true) => null,
+    (false, true) => 'disabled',
+    (true, false) =>
+      (plugin.error?.trim().isNotEmpty ?? false) ? plugin.error!.trim() : 'invalid',
+    (false, false) => 'disabled · invalid',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final bool expandedExists = widget.controller.plugins.any(
+      (PluginEntry plugin) => plugin.uuid == _expandedPluginUuid,
+    );
+    final bool hasOpenEditor = _isCreating || expandedExists;
+    return _SettingsBody(
+      title: 'Plugins',
+      children: <Widget>[
+        _SettingsToolbar(
+          reload: _reload,
+          addLabel: 'Install plugin',
+          add: _startCreating,
+        ),
+        const Text(
+          'Plugins add web-based panels and tools, rendered in a sandboxed web view. Install one from a folder, a zip file, or a link to a zip. A plugin is installed once and can be used in any workspace.',
+        ),
+        if (widget.controller.isLoadingPlugins) const LinearProgressIndicator(),
+        if (!hasOpenEditor && widget.controller.pluginsError != null)
+          AppFormError(error: widget.controller.pluginsError!),
+        if (!widget.controller.isLoadingPlugins &&
+            widget.controller.plugins.isEmpty &&
+            !_isCreating)
+          const AppEmptyMessage(
+            'No plugins yet. Install one from a folder, a zip, or a link.',
+          ),
+        if (_isCreating)
+          _SettingsExpansionCard(
+            title: 'Install plugin',
+            subtitle: 'Add a plugin from a folder, zip or link',
+            trailing: 'unsaved',
+            expanded: true,
+            onToggle: _closeEditor,
+            editor: _PluginEditor(
+              key: const ValueKey<String>('new-plugin'),
+              controller: widget.controller,
+              onSaved: _closeEditor,
+              onDeleted: _closeEditor,
+              onCancel: _closeEditor,
+            ),
+          ),
+        for (final PluginEntry plugin in widget.controller.plugins)
+          _SettingsExpansionCard(
+            title: plugin.name.trim().isNotEmpty
+                ? plugin.name
+                : plugin.pluginId,
+            subtitle: _subtitle(plugin),
+            trailing: _trailing(plugin),
+            expanded: _expandedPluginUuid == plugin.uuid,
+            onToggle: () => _togglePlugin(plugin.uuid),
+            editor: _expandedPluginUuid == plugin.uuid
+                ? _PluginEditor(
+                    key: ValueKey<String>(plugin.uuid),
+                    controller: widget.controller,
+                    existing: plugin,
+                    onSaved: _closeEditor,
+                    onDeleted: _closeEditor,
+                    onCancel: _closeEditor,
+                  )
+                : null,
+          ),
+      ],
+    );
+  }
+}
+
+final class _PluginEditor extends StatefulWidget {
+  const _PluginEditor({
+    required this.controller,
+    required this.onSaved,
+    required this.onDeleted,
+    required this.onCancel,
+    this.existing,
+    super.key,
+  });
+
+  final DashboardSettingsController controller;
+  final PluginEntry? existing;
+  final VoidCallback onSaved;
+  final VoidCallback onDeleted;
+  final VoidCallback onCancel;
+
+  @override
+  State<_PluginEditor> createState() => _PluginEditorState();
+}
+
+/// The install source a plugin editor is working with.
+enum _PluginSource { folder, zip, url }
+
+final class _PluginEditorState extends State<_PluginEditor> {
+  static const Map<_PluginSource, String> _sourceLabels = <_PluginSource, String>{
+    _PluginSource.folder: 'Folder',
+    _PluginSource.zip: 'Zip file',
+    _PluginSource.url: 'Zip link (URL)',
+  };
+
+  late _PluginSource _source;
+  late bool _enabled;
+
+  /// The chosen folder path or zip URL (for folder/url sources).
+  final TextEditingController _location = TextEditingController();
+
+  /// A picked zip's name and base64 bytes (for the zip source).
+  String? _zipName;
+  String? _zipBase64;
+  String? _error;
+  bool _isSubmitting = false;
+
+  bool get _isNew => widget.existing == null;
+
+  @override
+  void initState() {
+    super.initState();
+    final PluginEntry? existing = widget.existing;
+    _source = switch (existing?.sourceType) {
+      'url' => _PluginSource.url,
+      'folder' => _PluginSource.folder,
+      _ => _isNew ? _PluginSource.folder : _PluginSource.zip,
+    };
+    _location.text = existing?.source ?? '';
+    _enabled = existing?.enabled ?? true;
+  }
+
+  @override
+  void dispose() {
+    _location.dispose();
+    super.dispose();
+  }
+
+  static _PluginSource _sourceFromLabel(String label) => _sourceLabels.entries
+      .firstWhere((MapEntry<_PluginSource, String> e) => e.value == label)
+      .key;
+
+  Future<void> _pickFolder() async {
+    final String? path = await file_selector.getDirectoryPath();
+    if (path != null && mounted) setState(() => _location.text = path);
+  }
+
+  Future<void> _pickZip() async {
+    const file_selector.XTypeGroup group = file_selector.XTypeGroup(
+      label: 'Zip archive',
+      extensions: <String>['zip'],
+    );
+    final file_selector.XFile? file = await file_selector.openFile(
+      acceptedTypeGroups: <file_selector.XTypeGroup>[group],
+    );
+    if (file == null) return;
+    final Uint8List bytes = await file.readAsBytes();
+    if (!mounted) return;
+    setState(() {
+      _zipName = file.name;
+      _zipBase64 = base64Encode(bytes);
+    });
+  }
+
+  /// The write payload, or null with [_error] set when the form is incomplete.
+  PluginRequest? _buildRequest() {
+    switch (_source) {
+      case _PluginSource.folder:
+        final String path = _location.text.trim();
+        // On update, an unchanged folder path means "keep the installed copy".
+        if (path.isEmpty && _isNew) {
+          _error = 'Choose a plugin folder.';
+          return null;
+        }
+        return PluginRequest(
+          sourceType: 'folder',
+          source: path.isEmpty ? null : path,
+          enabled: _enabled,
+        );
+      case _PluginSource.url:
+        final String url = _location.text.trim();
+        if (url.isEmpty && _isNew) {
+          _error = 'Enter an https link to a zip.';
+          return null;
+        }
+        if (url.isNotEmpty && !url.toLowerCase().startsWith('https://')) {
+          _error = 'The link must start with https://';
+          return null;
+        }
+        return PluginRequest(
+          sourceType: 'url',
+          source: url.isEmpty ? null : url,
+          enabled: _enabled,
+        );
+      case _PluginSource.zip:
+        if (_zipBase64 == null && _isNew) {
+          _error = 'Choose a zip file.';
+          return null;
+        }
+        return PluginRequest(
+          sourceType: 'zip',
+          sourceBase64: _zipBase64,
+          enabled: _enabled,
+        );
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _error = null;
+      _isSubmitting = true;
+    });
+    final PluginRequest? request = _buildRequest();
+    if (request == null) {
+      setState(() => _isSubmitting = false);
+      return;
+    }
+    final bool saved = await widget.controller.savePlugin(
+      existing: widget.existing,
+      request: request,
+    );
+    if (!mounted) return;
+    if (saved) {
+      widget.onSaved();
+      return;
+    }
+    setState(() {
+      _error = '${widget.controller.pluginsError}';
+      _isSubmitting = false;
+    });
+  }
+
+  Future<void> _delete() async {
+    final PluginEntry? existing = widget.existing;
+    if (existing == null) return;
+    setState(() {
+      _error = null;
+      _isSubmitting = true;
+    });
+    final bool deleted = await widget.controller.deletePlugin(existing);
+    if (!mounted) return;
+    if (deleted) {
+      // Drop any kept-alive web views for the removed plugin.
+      disposePluginViews(existing.uuid);
+      widget.onDeleted();
+      return;
+    }
+    setState(() {
+      _error = '${widget.controller.pluginsError}';
+      _isSubmitting = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: <Widget>[
+      if (!_isNew) _PluginManifestSummary(plugin: widget.existing!),
+      AppDropdown(
+        label: 'Install from',
+        value: _sourceLabels[_source]!,
+        options: _sourceLabels.values.toList(growable: false),
+        enabled: !_isSubmitting,
+        onChanged: (String value) =>
+            setState(() => _source = _sourceFromLabel(value)),
+      ),
+      // The label sits above the whole row (not inside the field), so the
+      // picker button lines up with the field box rather than the taller
+      // label+field column.
+      switch (_source) {
+        _PluginSource.folder => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const AppFieldLabel('Plugin folder'),
+            AppFieldRow(
+              field: AppTextField(
+                controller: _location,
+                enabled: !_isSubmitting,
+                readOnly: true,
+                hintText: _isNew
+                    ? 'Choose a folder'
+                    : 'Leave to keep the current folder',
+                prefixIcon: const Icon(FluentIcons.folder_20_regular, size: 17),
+              ),
+              actions: <Widget>[
+                AppIconButton(
+                  outlined: true,
+                  tooltip: 'Choose folder',
+                  icon: FluentIcons.folder_open_20_regular,
+                  onPressed: _isSubmitting ? null : _pickFolder,
+                ),
+              ],
+            ),
+          ],
+        ),
+        _PluginSource.zip => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const AppFieldLabel('Zip file'),
+            AppFieldRow(
+              field: AppTextField(
+                key: ValueKey<String?>(_zipName),
+                initialValue:
+                    _zipName ?? (_isNew ? '' : 'Choose a zip to replace'),
+                enabled: !_isSubmitting,
+                readOnly: true,
+                hintText: 'Choose a .zip',
+                prefixIcon: const Icon(
+                  FluentIcons.folder_zip_20_regular,
+                  size: 17,
+                ),
+              ),
+              actions: <Widget>[
+                AppIconButton(
+                  outlined: true,
+                  tooltip: 'Choose zip',
+                  icon: FluentIcons.folder_open_20_regular,
+                  onPressed: _isSubmitting ? null : _pickZip,
+                ),
+              ],
+            ),
+          ],
+        ),
+        _PluginSource.url => AppTextField(
+          label: 'Zip link',
+          controller: _location,
+          enabled: !_isSubmitting,
+          hintText: 'https://example.com/plugin.zip',
+          prefixIcon: const Icon(FluentIcons.link_20_regular, size: 17),
+        ),
+      },
+      const SizedBox(height: 6),
+      AppSwitchTile(
+        title: 'Enabled',
+        value: _enabled,
+        onChanged: _isSubmitting
+            ? null
+            : (bool value) => setState(() => _enabled = value),
+      ),
+      if (_error != null) AppFormError(error: _error!),
+      const SizedBox(height: 18),
+      AppButtonRow(
+        children: <Widget>[
+          if (!_isNew)
+            TextButton(
+              onPressed: _isSubmitting ? null : _delete,
+              child: const Text('Remove'),
+            ),
+          TextButton(
+            onPressed: _isSubmitting ? null : widget.onCancel,
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: _isSubmitting ? null : _save,
+            child: Text(
+              _isSubmitting
+                  ? (_isNew ? 'Installing…' : 'Saving…')
+                  : (_isNew ? 'Install' : 'Save'),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+/// A compact, read-only summary of an installed plugin's manifest.
+final class _PluginManifestSummary extends StatelessWidget {
+  const _PluginManifestSummary({required this.plugin});
+
+  final PluginEntry plugin;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<String> capabilities = <String>[
+      if (plugin.capabilities['tools'] == true) 'tools',
+      if (plugin.capabilities['storage'] == true) 'storage',
+      if (plugin.capabilities['oauth'] is List &&
+          (plugin.capabilities['oauth'] as List<Object?>).isNotEmpty)
+        'oauth',
+      if (plugin.capabilities['network'] is List &&
+          (plugin.capabilities['network'] as List<Object?>).isNotEmpty)
+        'network',
+    ];
+    final List<(String, String)> rows = <(String, String)>[
+      ('Id', plugin.pluginId),
+      if ((plugin.version ?? '').trim().isNotEmpty) ('Version', plugin.version!),
+      if (plugin.views.isNotEmpty) ('Views', plugin.views.keys.join(', ')),
+      if (capabilities.isNotEmpty) ('Capabilities', capabilities.join(', ')),
+      if (!plugin.valid && (plugin.error?.trim().isNotEmpty ?? false))
+        ('Problem', plugin.error!.trim()),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          for (final (String label, String value) in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 1),
+              child: Text.rich(
+                TextSpan(
+                  children: <InlineSpan>[
+                    TextSpan(
+                      text: '$label: ',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    TextSpan(text: value),
+                  ],
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

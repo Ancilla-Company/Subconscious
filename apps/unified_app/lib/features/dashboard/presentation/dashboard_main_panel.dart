@@ -10,6 +10,7 @@ import 'package:shared_ui_kit/shared_ui_kit.dart';
 import '../../account/account_controller.dart';
 import '../../agents/presentation/agent_panel.dart';
 import '../../editor/presentation/workspace_file_editor.dart';
+import '../../plugins/presentation/plugin_view.dart';
 import '../../settings/controller/settings_controller.dart';
 import '../../settings/presentation/settings_main_panel.dart';
 import '../../tools/presentation/approval_policy_editor.dart';
@@ -50,6 +51,7 @@ final class DashboardMainPanel extends StatelessWidget {
         MainPanelDestination.files => WorkspaceFileEditor(
           controller: controller,
         ),
+        MainPanelDestination.plugins => _PluginMainPanel(controller: controller),
         MainPanelDestination.settings => SettingsMainPanel(
           controller: controller.settings,
           dashboardController: controller,
@@ -1079,4 +1081,46 @@ final class _UtilityPanel extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// The main panel for the Plugins section: renders the selected plugin's main
+/// view in the sandboxed [PluginView], or a prompt when none is chosen.
+final class _PluginMainPanel extends StatelessWidget {
+  const _PluginMainPanel({required this.controller});
+
+  final DashboardController controller;
+
+  PluginEntry? get _selected {
+    final String? uuid = controller.selectedPluginUuid;
+    if (uuid == null) return null;
+    for (final PluginEntry plugin in controller.settings.plugins) {
+      if (plugin.uuid == uuid) return plugin;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PluginEntry? plugin = _selected;
+    final Uri? base = controller.engineBaseUri;
+    final String? token = controller.engineToken;
+    // No valid selection (e.g. plugins still loading after a restart): show the
+    // neutral utility panel rather than a plugin placeholder. The controller
+    // drops a dead selection once plugins load, so this is only transient.
+    if (plugin == null || base == null || token == null) {
+      return const _UtilityPanel();
+    }
+    // No app-drawn header: the plugin owns the entire main panel.
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surface,
+      child: PluginView(
+        key: ValueKey<String>(plugin.uuid),
+        plugin: plugin,
+        slot: PluginViewSlot.main,
+        engineBaseUri: base,
+        engineToken: token,
+        activeWorkspaceUuid: controller.activeWorkspace?.uuid,
+      ),
+    );
+  }
 }

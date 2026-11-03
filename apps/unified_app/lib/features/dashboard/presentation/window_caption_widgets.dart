@@ -115,7 +115,7 @@ final class PanelVisibilityControls extends StatelessWidget {
   bool _isVisible(DashboardPanel panel) => switch (panel) {
     DashboardPanel.chat => controller.chatPanelVisible,
     DashboardPanel.main => controller.mainPanelVisible,
-    DashboardPanel.context => controller.contextPanelVisible,
+    DashboardPanel.context => controller.effectiveContextPanelVisible,
   };
 
   void _toggle(DashboardPanel panel) {
@@ -126,6 +126,8 @@ final class PanelVisibilityControls extends StatelessWidget {
       case DashboardPanel.main:
         controller.updateLayoutState(mainPanelVisible: !visible);
       case DashboardPanel.context:
+        // A section with no context panel (a main-only plugin) can't show one.
+        if (!controller.canShowContextPanel) return;
         controller.updateLayoutState(contextPanelVisible: !visible);
     }
   }

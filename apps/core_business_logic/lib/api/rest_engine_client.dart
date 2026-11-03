@@ -21,6 +21,23 @@ final class RestEngineClient {
   final String token;
   final http.Client _client;
 
+  /// The engine's `/api/v1/` base, with a trailing slash. Exposed so views that
+  /// embed engine-served content (for example a plugin web view) can build
+  /// absolute URLs and attach the bearer token themselves.
+  Uri get baseUri => _baseUri;
+
+  /// Absolute URL of a file inside an installed plugin's package, served by the
+  /// engine's `GET /api/v1/plugins/{uuid}/file/{path}` route. [path] is the
+  /// manifest-relative path; its segments are percent-encoded.
+  Uri pluginFileUri(String uuid, String path) {
+    final String encoded = path
+        .split('/')
+        .where((String segment) => segment.isNotEmpty)
+        .map(Uri.encodeComponent)
+        .join('/');
+    return _baseUri.resolve('plugins/${_segment(uuid)}/file/$encoded');
+  }
+
   Future<Map<String, dynamic>> health() =>
       _getMap('health', authenticate: false);
 
@@ -808,6 +825,22 @@ final class RestEngineClient {
     await _sendMap('PUT', 'skills/${_segment(uuid)}', skill.toJson()),
   );
   Future<void> deleteSkill(String uuid) => _delete('skills/${_segment(uuid)}');
+
+  Future<List<PluginEntry>> listPlugins() async =>
+      _getList('plugins', PluginEntry.fromJson);
+  Future<PluginEntry> getPlugin(String uuid) async => PluginEntry.fromJson(
+    await _getMap('plugins/${_segment(uuid)}', authenticate: true),
+  );
+  Future<PluginEntry> createPlugin(PluginRequest plugin) async =>
+      PluginEntry.fromJson(await _sendMap('POST', 'plugins', plugin.toJson()));
+  Future<PluginEntry> updatePlugin({
+    required String uuid,
+    required PluginRequest plugin,
+  }) async => PluginEntry.fromJson(
+    await _sendMap('PUT', 'plugins/${_segment(uuid)}', plugin.toJson()),
+  );
+  Future<void> deletePlugin(String uuid) =>
+      _delete('plugins/${_segment(uuid)}');
 
   /// The agents of the account. With [workspaceUuid] only the account-wide
   /// ones and that workspace's.

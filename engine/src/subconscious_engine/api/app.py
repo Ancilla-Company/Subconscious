@@ -64,6 +64,7 @@ from .thread_routes import (
 from .oauth_routes import oauth_routes
 from .pair_routes import pair_routes
 from .permission_routes import permission_routes
+from .plugin_routes import plugin_routes
 from .skill_routes import skill_routes
 from .tool_routes import tool_routes
 from .websocket import ClientRegistry, websocket_endpoint
@@ -185,6 +186,7 @@ def create_app(
         *oauth_routes(),
         *pair_routes(),
         *skill_routes(),
+        *plugin_routes(),
         *agent_routes(),
         *rag_routes(),
         *event_routes(),

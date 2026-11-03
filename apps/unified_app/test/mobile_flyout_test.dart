@@ -53,6 +53,7 @@ void main() {
       expect(find.text('Threads'), findsWidgets);
       expect(find.text('Agents'), findsWidgets);
       expect(find.text('Files'), findsWidgets);
+      // No plugins are installed in this test, so there are no plugin entries.
       expect(find.byType(FlyoutNavButton), findsNWidgets(5));
       final Finder settingsButton = find.widgetWithIcon(
         AppIconButton,

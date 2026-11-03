@@ -4,9 +4,9 @@ import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-enum MainPanelDestination { utility, workspace, agent, files, settings }
+enum MainPanelDestination { utility, workspace, agent, files, plugins, settings }
 
-enum SettingsPage { general, models, tools, skills, account, about }
+enum SettingsPage { general, models, tools, skills, plugins, account, about }
 
 enum AppLightingMode { device, light, dark }
 
@@ -58,6 +58,10 @@ final class DashboardSettingsController extends ChangeNotifier {
   final Future<bool> Function(Uri uri) urlLauncher;
 
   static const Duration requestTimeout = Duration(seconds: 5);
+
+  /// Installing a plugin may download and extract a zip, so it gets a longer
+  /// budget than an ordinary request.
+  static const Duration installTimeout = Duration(seconds: 60);
   static const String settingsClient = 'flutter';
   static const String modeKey = 'mode';
   static const String colourThemeKey = 'colour_theme';
@@ -80,6 +84,14 @@ final class DashboardSettingsController extends ChangeNotifier {
   List<SkillEntry> skills = const <SkillEntry>[];
   bool isLoadingSkills = false;
   Object? skillsError;
+  List<PluginEntry> plugins = const <PluginEntry>[];
+  bool isLoadingPlugins = false;
+  Object? pluginsError;
+
+  /// True once a plugin list has loaded successfully at least once. Lets the
+  /// dashboard distinguish "no plugins installed" from "not loaded yet".
+  bool hasLoadedPlugins = false;
+  Future<void>? _pluginsLoad;
 
   /// Last connection-test result per tool uuid, and the tests in flight.
   final Map<String, ToolTestResult> toolTestResults =
@@ -202,6 +214,11 @@ final class DashboardSettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void showPlugins() {
+    destination = MainPanelDestination.plugins;
+    notifyListeners();
+  }
+
   void showSettings() => openSettingsPage(activePage);
 
   void openSettingsPage(SettingsPage page) {
@@ -217,6 +234,8 @@ final class DashboardSettingsController extends ChangeNotifier {
         unawaited(loadTools());
       case SettingsPage.skills:
         unawaited(loadSkills());
+      case SettingsPage.plugins:
+        unawaited(loadPlugins());
       case SettingsPage.account:
       case SettingsPage.about:
         break;
@@ -674,6 +693,78 @@ final class DashboardSettingsController extends ChangeNotifier {
       return true;
     } on Object catch (error) {
       skillsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> loadPlugins() async {
+    // Share one in-flight load so concurrent callers (connect + section
+    // activation) all await the same real completion rather than a caller
+    // getting an immediately-resolved future and acting on a stale list.
+    final Future<void>? inFlight = _pluginsLoad;
+    if (inFlight != null) return inFlight;
+    final Future<void> load = _loadPluginsOnce();
+    _pluginsLoad = load;
+    try {
+      await load;
+    } finally {
+      _pluginsLoad = null;
+    }
+  }
+
+  Future<void> _loadPluginsOnce() async {
+    isLoadingPlugins = true;
+    pluginsError = null;
+    notifyListeners();
+    try {
+      // Installing a zip/url can take a moment; allow more than the default.
+      plugins = await _client.listPlugins().timeout(requestTimeout);
+      hasLoadedPlugins = true;
+    } on Object catch (error) {
+      pluginsError = error;
+    } finally {
+      isLoadingPlugins = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> savePlugin({
+    PluginEntry? existing,
+    required PluginRequest request,
+  }) async {
+    pluginsError = null;
+    try {
+      final PluginEntry saved = existing == null
+          ? await _client.createPlugin(request).timeout(installTimeout)
+          : await _client
+                .updatePlugin(uuid: existing.uuid, plugin: request)
+                .timeout(installTimeout);
+      plugins = <PluginEntry>[
+        for (final PluginEntry plugin in plugins)
+          if (plugin.uuid == saved.uuid) saved else plugin,
+        if (existing == null) saved,
+      ];
+      notifyListeners();
+      return true;
+    } on Object catch (error) {
+      pluginsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> deletePlugin(PluginEntry plugin) async {
+    pluginsError = null;
+    try {
+      await _client.deletePlugin(plugin.uuid).timeout(requestTimeout);
+      plugins = plugins
+          .where((PluginEntry item) => item.uuid != plugin.uuid)
+          .toList(growable: false);
+      notifyListeners();
+      return true;
+    } on Object catch (error) {
+      pluginsError = error;
       notifyListeners();
       return false;
     }

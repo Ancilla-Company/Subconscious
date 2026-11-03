@@ -47,6 +47,13 @@ final class _DesktopWebDashboardViewState
     unawaited(widget.controller.activateSection(section));
   }
 
+  void _selectPlugin(String uuid) {
+    // Don't force the context panel on: a main-only plugin keeps it hidden
+    // (effectiveContextPanelVisible), while one with a context view shows it
+    // per the user's preference.
+    widget.controller.selectPlugin(uuid);
+  }
+
   void _selectAccount() {
     widget.controller.updateLayoutState(contextPanelVisible: true);
     widget.controller.openAccountShortcut();
@@ -94,7 +101,8 @@ final class _DesktopWebDashboardViewState
     final double availableWidth = MediaQuery.sizeOf(context).width;
     final bool isChatPanelVisible = widget.controller.chatPanelVisible;
     final bool isMainPanelVisible = widget.controller.mainPanelVisible;
-    final bool isContextPanelVisible = widget.controller.contextPanelVisible;
+    final bool isContextPanelVisible =
+        widget.controller.effectiveContextPanelVisible;
     final List<DashboardPanel> configuredPanelOrder =
         widget.controller.settings.panelOrder;
     final Set<DashboardPanel> includedPanels = <DashboardPanel>{};
@@ -140,11 +148,20 @@ final class _DesktopWebDashboardViewState
     final double chatPanelWidth = widget.controller.chatPanelWidth
         .clamp(_minimumChatPanelWidth, maximumChatPanelWidth)
         .toDouble();
+    final List<PluginEntry> railPlugins = <PluginEntry>[
+      for (final PluginEntry plugin in widget.controller.settings.plugins)
+        if (plugin.enabled && plugin.valid) plugin,
+    ];
     final Widget sidebar = _Sidebar(
       selectedPanel: widget.controller.contextSection,
       accountShortcutSelected: widget.controller.accountShortcutSelected,
       accountController: widget.accountController,
+      plugins: railPlugins,
+      selectedPluginUuid: widget.controller.selectedPluginUuid,
+      engineBaseUri: widget.controller.engineBaseUri,
+      engineToken: widget.controller.engineToken,
       onPanelSelected: _selectPanel,
+      onPluginSelected: _selectPlugin,
       onAccountSelected: _selectAccount,
     );
     const Widget sidebarDivider = AppVerticalRule();
@@ -469,14 +486,26 @@ final class _Sidebar extends StatelessWidget {
     required this.selectedPanel,
     required this.accountShortcutSelected,
     required this.accountController,
+    required this.plugins,
+    required this.selectedPluginUuid,
+    required this.engineBaseUri,
+    required this.engineToken,
     required this.onPanelSelected,
+    required this.onPluginSelected,
     required this.onAccountSelected,
   });
 
   final DashboardSection selectedPanel;
   final bool accountShortcutSelected;
   final AccountController accountController;
+
+  /// Installed, enabled, valid plugins, each shown as its own rail icon.
+  final List<PluginEntry> plugins;
+  final String? selectedPluginUuid;
+  final Uri? engineBaseUri;
+  final String? engineToken;
   final ValueChanged<DashboardSection> onPanelSelected;
+  final ValueChanged<String> onPluginSelected;
   final VoidCallback onAccountSelected;
 
   static const EdgeInsets _buttonPadding = EdgeInsets.fromLTRB(4, 4, 4, 0);
@@ -526,6 +555,29 @@ final class _Sidebar extends StatelessWidget {
             selected: selectedPanel == DashboardSection.files,
             onPressed: () => onPanelSelected(DashboardSection.files),
           ),
+          // Installed plugins live in their own group between Files and the
+          // settings divider: a divider, then one icon per plugin. The top
+          // padding (the same 4 the rail buttons use) keeps the divider off the
+          // bottom of the Files button.
+          if (plugins.isNotEmpty) ...<Widget>[
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: AppSidebarDivider(),
+            ),
+            for (final PluginEntry plugin in plugins)
+              Padding(
+                padding: _buttonPadding,
+                child: _PluginRailButton(
+                  plugin: plugin,
+                  engineBaseUri: engineBaseUri,
+                  engineToken: engineToken,
+                  selected:
+                      selectedPanel == DashboardSection.plugins &&
+                      selectedPluginUuid == plugin.uuid,
+                  onPressed: () => onPluginSelected(plugin.uuid),
+                ),
+              ),
+          ],
           const Spacer(),
           const AppSidebarDivider(),
           _button(
@@ -556,4 +608,74 @@ final class _Sidebar extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// A single installed plugin's rail icon. Shows the plugin's manifest SVG
+/// (served by the engine, tinted for light/dark) when it has one, falling back
+/// to a puzzle-piece [AppIconButton]. Acts like a selectable rail button.
+final class _PluginRailButton extends StatelessWidget {
+  const _PluginRailButton({
+    required this.plugin,
+    required this.engineBaseUri,
+    required this.engineToken,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  final PluginEntry plugin;
+  final Uri? engineBaseUri;
+  final String? engineToken;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final String tooltip = plugin.name.trim().isNotEmpty
+        ? plugin.name
+        : plugin.pluginId;
+    final String? icon = plugin.icon;
+    final bool hasSvgIcon =
+        engineBaseUri != null &&
+        icon != null &&
+        icon.toLowerCase().endsWith('.svg');
+    if (!hasSvgIcon) {
+      return AppIconButton(
+        icon: FluentIcons.puzzle_piece_24_regular,
+        selectedIcon: FluentIcons.puzzle_piece_24_filled,
+        tooltip: tooltip,
+        selected: selected,
+        onPressed: onPressed,
+      );
+    }
+    final String token = engineToken ?? '';
+    final String baseText = engineBaseUri.toString();
+    final String base = baseText.endsWith('/') ? baseText : '$baseText/';
+    final String encodedIcon = icon
+        .split('/')
+        .where((String segment) => segment.isNotEmpty)
+        .map(Uri.encodeComponent)
+        .join('/');
+    final String iconUrl = Uri.parse(base)
+        .resolve('plugins/${Uri.encodeComponent(plugin.uuid)}/file/$encodedIcon')
+        .toString();
+    return AppIconButton(
+      // The fallback glyph used while busy or if the SVG fails to load.
+      icon: FluentIcons.puzzle_piece_24_regular,
+      selectedIcon: FluentIcons.puzzle_piece_24_filled,
+      tooltip: tooltip,
+      selected: selected,
+      onPressed: onPressed,
+      iconBuilder: (Color color, double size) => SvgPicture.network(
+        iconUrl,
+        headers: <String, String>{
+          if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+        },
+        width: size,
+        height: size,
+        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+        placeholderBuilder: (_) =>
+            Icon(FluentIcons.puzzle_piece_24_regular, size: size, color: color),
+      ),
+    );
+  }
 }

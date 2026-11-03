@@ -124,6 +124,35 @@ class UpsertSkillRequest(WireModel):
     enabled: bool = True
 
 
+class PluginDto(WireModel):
+    uuid: str
+    plugin_id: str
+    name: str
+    version: str | None = None
+    description: str | None = None
+    source_type: str
+    source: str | None = None
+    icon: str | None = None
+    views: dict[str, str] = Field(default_factory=dict)
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+    valid: bool = True
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpsertPluginRequest(WireModel):
+    # Exactly one of the source inputs is set, matching source_type:
+    #   folder -> source (a local directory path)
+    #   zip    -> source_base64 (the uploaded .zip bytes, base64)
+    #   url    -> source (an https URL to a .zip)
+    source_type: str = "folder"
+    source: str | None = None
+    source_base64: str | None = None
+    enabled: bool = True
+
+
 class AgentDto(WireModel):
     uuid: str
     name: str

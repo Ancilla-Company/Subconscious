@@ -72,8 +72,15 @@ final class AppIconButton extends StatelessWidget {
     this.destructive = false,
     this.outlined = false,
     this.foregroundColor,
+    this.iconBuilder,
     super.key,
   });
+
+  /// Builds a custom glyph instead of drawing [icon] (for example a tinted SVG
+  /// for a plugin's rail icon). It receives the resolved glyph colour and size
+  /// so the custom icon matches the button's selected/disabled state. [icon] is
+  /// still required as the fallback used while [busy].
+  final Widget Function(Color color, double size)? iconBuilder;
 
   /// Draws the button like a form field (field fill and border). Use it for
   /// the actions that sit next to or act on fields: copy a value, add or
@@ -117,6 +124,19 @@ final class AppIconButton extends StatelessWidget {
       minTouchTarget ?? 0,
     ].reduce((double a, double b) => a > b ? a : b);
     final double glyph = iconSize ?? (outlined ? 17 : 20);
+    final Color resolvedColor =
+        foregroundColor ??
+        (destructive
+            ? colors.error
+            : selected
+            ? colors.onSecondaryContainer
+            : colors.onSurfaceVariant);
+    Widget glyphFor(bool isSelected) {
+      if (busy) return _spinner(glyph);
+      if (iconBuilder != null) return iconBuilder!(resolvedColor, glyph);
+      return Icon(isSelected ? (selectedIcon ?? icon) : icon, size: glyph);
+    }
+
     return SizedBox.square(
       dimension: dimension,
       child: IconButton(
@@ -128,10 +148,8 @@ final class AppIconButton extends StatelessWidget {
         isSelected: selected,
         tooltip: tooltip,
         onPressed: onPressed,
-        icon: busy ? _spinner(glyph) : Icon(icon, size: glyph),
-        selectedIcon: busy
-            ? _spinner(glyph)
-            : Icon(selectedIcon ?? icon, size: glyph),
+        icon: glyphFor(false),
+        selectedIcon: glyphFor(true),
         style: IconButton.styleFrom(
           backgroundColor: selected
               ? colors.secondaryContainer

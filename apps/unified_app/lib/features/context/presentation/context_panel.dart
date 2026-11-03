@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../dashboard/controller/dashboard_controller.dart';
 import '../../editor/controller/file_gateway.dart' show PreviewKind;
+import '../../plugins/presentation/plugin_view.dart';
 import '../../settings/controller/settings_controller.dart';
 
 final class ContextPanel extends StatefulWidget {
@@ -136,6 +137,10 @@ final class _ContextPanelState extends State<ContextPanel> {
                 'Open Threads from the mobile navigation menu.',
               ),
               DashboardSection.files => _FilesSection(
+                controller: widget.controller,
+                onSelection: widget.onSelection,
+              ),
+              DashboardSection.plugins => _PluginContextSection(
                 controller: widget.controller,
                 onSelection: widget.onSelection,
               ),
@@ -577,6 +582,67 @@ final class _FilesSection extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// The context panel for a selected plugin: its `context` view rendered in the
+/// sandboxed [PluginView]. (Installed plugins are reached from their own rail
+/// icons, not a generic Plugins list.) A plugin without a context view shows a
+/// short message, since its content is in the main panel.
+final class _PluginContextSection extends StatelessWidget {
+  const _PluginContextSection({required this.controller, this.onSelection});
+
+  final DashboardController controller;
+  final VoidCallback? onSelection;
+
+  PluginEntry? _selected(DashboardSettingsController settings) {
+    final String? uuid = controller.selectedPluginUuid;
+    if (uuid == null) return null;
+    for (final PluginEntry plugin in settings.plugins) {
+      if (plugin.uuid == uuid) return plugin;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller.settings,
+    builder: (BuildContext context, Widget? child) {
+      final DashboardSettingsController settings = controller.settings;
+      final PluginEntry? plugin = _selected(settings);
+      // No app-drawn header: the plugin owns the entire context panel.
+      return _body(
+        context,
+        plugin,
+        controller.engineBaseUri,
+        controller.engineToken,
+      );
+    },
+  );
+
+  Widget _body(
+    BuildContext context,
+    PluginEntry? plugin,
+    Uri? base,
+    String? token,
+  ) {
+    // No placeholder chrome: a plugin owns the whole context panel. When there
+    // is nothing to show (no selection yet, or the plugin has no context view)
+    // the panel is simply empty.
+    if (plugin == null ||
+        base == null ||
+        token == null ||
+        !plugin.hasContextView) {
+      return const SizedBox.shrink();
+    }
+    return PluginView(
+      key: ValueKey<String>('context:${plugin.uuid}'),
+      plugin: plugin,
+      slot: PluginViewSlot.context,
+      engineBaseUri: base,
+      engineToken: token,
+      activeWorkspaceUuid: controller.activeWorkspace?.uuid,
     );
   }
 }
@@ -1554,6 +1620,7 @@ final class _SettingsSection extends StatelessWidget {
         ('Models', FluentIcons.bot_20_regular, SettingsPage.models),
         ('Tools', FluentIcons.toolbox_20_regular, SettingsPage.tools),
         ('Skills', FluentIcons.book_toolbox_20_regular, SettingsPage.skills),
+        ('Plugins', FluentIcons.puzzle_piece_20_regular, SettingsPage.plugins),
         ('Account', FluentIcons.person_20_regular, SettingsPage.account),
         ('About', FluentIcons.info_20_regular, SettingsPage.about),
       ];

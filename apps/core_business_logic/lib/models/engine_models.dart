@@ -24,6 +24,15 @@ Map<String, String> _stringMapValue(Object? value) => value is Map
       }
     : const <String, String>{};
 
+/// A JSON object with string keys and arbitrary values (used for a plugin's
+/// capability block, whose entry shapes vary by capability).
+Map<String, Object?> _objectMap(Object? value) => value is Map
+    ? <String, Object?>{
+        for (final MapEntry<Object?, Object?> entry in value.entries)
+          if (entry.key is String) entry.key! as String: entry.value,
+      }
+    : const <String, Object?>{};
+
 String? _dateTimeToJson(DateTime? value) => value?.toUtc().toIso8601String();
 
 Object? _jsonValue(
@@ -1188,6 +1197,105 @@ final class SkillRequest {
     if (source != null) 'source': source,
     if (instructions != null) 'instructions': instructions,
     if (enabled != null) 'enabled': enabled,
+  };
+}
+
+/// An installed plugin: a folder of HTML/JS rendered in sandboxed web views.
+/// Installation is account-global; [views] and [capabilities] come from the
+/// plugin's validated `plugin.json` manifest. [valid] is false (with [error]
+/// set) when the installed package can no longer be read.
+final class PluginEntry {
+  const PluginEntry({
+    required this.uuid,
+    required this.pluginId,
+    required this.name,
+    required this.sourceType,
+    this.version,
+    this.description,
+    this.source,
+    this.icon,
+    this.views = const <String, String>{},
+    this.capabilities = const <String, Object?>{},
+    this.enabled = true,
+    this.valid = true,
+    this.error,
+    this.createdAt,
+    this.updatedAt,
+  });
+  final String uuid;
+  final String pluginId;
+  final String name;
+
+  /// How the package was installed: 'folder', 'zip' or 'url'.
+  final String sourceType;
+  final String? version;
+  final String? description;
+
+  /// The folder path or zip URL, when applicable. Null for uploaded zips.
+  final String? source;
+
+  /// Manifest-relative path to the plugin's icon, if any.
+  final String? icon;
+
+  /// View slot ('context' / 'main') to the manifest-relative HTML entry point.
+  final Map<String, String> views;
+
+  /// The plugin's opt-in capabilities (tools, storage, oauth, network).
+  final Map<String, Object?> capabilities;
+  final bool enabled;
+  final bool valid;
+  final String? error;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  bool get hasContextView => views.containsKey('context');
+  bool get hasMainView => views.containsKey('main');
+
+  factory PluginEntry.fromJson(Map<String, dynamic> json) => PluginEntry(
+    uuid:
+        _stringValue(json, 'uuid', 'uuid') ??
+        (throw const FormatException('Plugin uuid is required.')),
+    pluginId:
+        _stringValue(json, 'pluginId', 'plugin_id') ??
+        (throw const FormatException('Plugin pluginId is required.')),
+    name: _stringValue(json, 'name', 'name') ?? '',
+    sourceType: _stringValue(json, 'sourceType', 'source_type') ?? 'folder',
+    version: _stringValue(json, 'version', 'version'),
+    description: _stringValue(json, 'description', 'description'),
+    source: _stringValue(json, 'source', 'source'),
+    icon: _stringValue(json, 'icon', 'icon'),
+    views: _stringMapValue(_jsonValue(json, 'views', 'views')),
+    capabilities: _objectMap(
+      _jsonValue(json, 'capabilities', 'capabilities'),
+    ),
+    enabled: json['enabled'] as bool? ?? true,
+    valid: json['valid'] as bool? ?? true,
+    error: _stringValue(json, 'error', 'error'),
+    createdAt: _dateTimeFromJson(_jsonValue(json, 'createdAt', 'created_at')),
+    updatedAt: _dateTimeFromJson(_jsonValue(json, 'updatedAt', 'updated_at')),
+  );
+}
+
+/// The write payload for installing or updating a plugin. Exactly one source
+/// input is set to match [sourceType]: a folder path or zip URL in [source],
+/// or the uploaded zip bytes (base64) in [sourceBase64].
+final class PluginRequest {
+  const PluginRequest({
+    required this.sourceType,
+    this.source,
+    this.sourceBase64,
+    this.enabled = true,
+  });
+  final String sourceType;
+  final String? source;
+  final String? sourceBase64;
+  final bool enabled;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'sourceType': sourceType,
+    if (source != null) 'source': source,
+    if (sourceBase64 != null) 'sourceBase64': sourceBase64,
+    'enabled': enabled,
   };
 }
 

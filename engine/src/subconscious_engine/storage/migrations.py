@@ -153,6 +153,12 @@ def _migration_6_message_media(connection: Connection) -> None:
     Base.metadata.tables["message_media"].create(connection, checkfirst=True)
 
 
+def _migration_7_plugins(connection: Connection) -> None:
+    """``plugins`` and ``plugin_data``: installed web-view plugins and their scoped storage."""
+    Base.metadata.tables["plugins"].create(connection, checkfirst=True)
+    Base.metadata.tables["plugin_data"].create(connection, checkfirst=True)
+
+
 MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (1, "hive_sync", _migration_1_hive_sync),
     (2, "remote_tool_audit", _migration_2_remote_tool_audit),
@@ -160,6 +166,7 @@ MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (4, "tool_registry_config", _migration_4_tool_registry_config),
     (5, "agents", _migration_5_agents),
     (6, "message_media", _migration_6_message_media),
+    (7, "plugins", _migration_7_plugins),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

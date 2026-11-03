@@ -231,6 +231,22 @@ final class _MobileFlyout extends StatelessWidget {
     ),
   );
 
+  Widget _pluginButton(BuildContext context, PluginEntry plugin) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: FlyoutNavButton(
+      icon: FluentIcons.puzzle_piece_24_regular,
+      selectedIcon: FluentIcons.puzzle_piece_24_filled,
+      label: plugin.name.trim().isNotEmpty ? plugin.name : plugin.pluginId,
+      height: target,
+      selected:
+          controller.selectedSection == DashboardSection.plugins &&
+          controller.selectedPluginUuid == plugin.uuid,
+      onPressed: () {
+        controller.selectPlugin(plugin.uuid);
+      },
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
@@ -283,6 +299,13 @@ final class _MobileFlyout extends StatelessWidget {
                   label: 'Files',
                   section: DashboardSection.files,
                 ),
+                // Installed plugins each get their own entry, like the rail
+                // icons on larger layouts.
+                for (final PluginEntry plugin in <PluginEntry>[
+                  for (final PluginEntry entry in controller.settings.plugins)
+                    if (entry.enabled && entry.valid) entry,
+                ])
+                  _pluginButton(context, plugin),
               ],
             ),
           ),
