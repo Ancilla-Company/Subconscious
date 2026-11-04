@@ -28,6 +28,7 @@ export 'hive/relay.dart';
 export 'hive/server_account_client.dart';
 export 'hive/signaling_client.dart';
 export 'hive/switchable_link.dart';
+export 'models/agent_graph.dart';
 export 'models/approval_policy.dart';
 export 'models/catalog_models.dart';
 export 'models/media_models.dart';

@@ -461,7 +461,21 @@ class TaskManager:
                 row = await self.set_status(task_id, final, error=error)
                 if row is not None:
                     await self._emit_status(row)
+            # A task/agent run that finished on this machine tells the user at the desktop.
+            # Cancels are the user's own doing and are not announced.
+            if final == "done":
+                self._notify_desktop("An agent run finished.", title="Agent run done")
+            elif final == "failed":
+                self._notify_desktop(
+                    error or "An agent run failed.", title="Agent run failed")
         self.requesters.pop(task_id, None)
+
+    def _notify_desktop(self, message: str, *, title: str | None = None) -> None:
+        notify = getattr(self.app.state, "notify_desktop", None)
+        if notify is None:
+            return
+        with logged_suppress(Exception):
+            notify(message, title)
 
     async def set_status(
         self, task_id: str, status: str, *, error: str | None = None, as_creator: bool = False

@@ -159,6 +159,49 @@ def _migration_7_plugins(connection: Connection) -> None:
     Base.metadata.tables["plugin_data"].create(connection, checkfirst=True)
 
 
+def _migration_8_drop_notes(connection: Connection) -> None:
+    """Remove the internal ``notes`` table: the agent and GUI use markdown files instead."""
+    connection.execute(text("DROP INDEX IF EXISTS ix_notes_uuid"))
+    connection.execute(text('DROP TABLE IF EXISTS "notes"'))
+
+
+def _migration_9_agent_threads(connection: Connection) -> None:
+    """Agent-bound threads and authored messages, plus the ``triggers`` table.
+
+    ``threads.agent_uuid``/``kind`` bind a thread to an agent; ``messages.author_agent_uuid``
+    records which agent authored a message. All nullable/defaulted, so existing rows keep their
+    meaning (human thread, user/assistant author). ``triggers`` runs agents unattended.
+    """
+    _add_column(connection, "threads", "agent_uuid", "TEXT")
+    _add_column(connection, "threads", "kind", "TEXT NOT NULL DEFAULT 'chat'")
+    _add_column(connection, "messages", "author_agent_uuid", "TEXT")
+    connection.execute(text(
+        'CREATE INDEX IF NOT EXISTS ix_threads_agent_uuid ON "threads" (agent_uuid)'))
+    Base.metadata.tables["triggers"].create(connection, checkfirst=True)
+
+
+def _migration_10_message_telemetry(connection: Connection) -> None:
+    """``messages`` per-turn telemetry: how long the final answer took and its token usage.
+
+    All nullable, so existing assistant rows keep their meaning (telemetry unknown) and the GUI
+    simply omits the footer figures it has no data for.
+    """
+    _add_column(connection, "messages", "elapsed_ms", "INTEGER")
+    _add_column(connection, "messages", "input_tokens", "INTEGER")
+    _add_column(connection, "messages", "output_tokens", "INTEGER")
+    _add_column(connection, "messages", "total_tokens", "INTEGER")
+
+
+def _migration_11_agent_graph(connection: Connection) -> None:
+    """``agents.graph_config`` (the agent's own workflow graph) and ``agents.skills_config``.
+
+    Both nullable: NULL graph runs the default graph, NULL skills inherits the selection.
+    """
+    if "agents" in inspect(connection).get_table_names():
+        _add_column(connection, "agents", "graph_config", "TEXT")
+        _add_column(connection, "agents", "skills_config", "TEXT")
+
+
 MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (1, "hive_sync", _migration_1_hive_sync),
     (2, "remote_tool_audit", _migration_2_remote_tool_audit),
@@ -167,6 +210,10 @@ MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (5, "agents", _migration_5_agents),
     (6, "message_media", _migration_6_message_media),
     (7, "plugins", _migration_7_plugins),
+    (8, "drop_notes", _migration_8_drop_notes),
+    (9, "agent_threads", _migration_9_agent_threads),
+    (10, "message_telemetry", _migration_10_message_telemetry),
+    (11, "agent_graph", _migration_11_agent_graph),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

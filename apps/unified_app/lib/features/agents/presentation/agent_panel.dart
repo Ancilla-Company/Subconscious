@@ -9,6 +9,7 @@ import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import '../../dashboard/controller/dashboard_controller.dart';
 import '../../tools/presentation/tool_policy_list.dart';
+import 'agent_workflow_section.dart';
 
 /// The main panel of the Agents section: the form of the selected agent, the
 /// form for a new one, or a hint when neither is open. Built from the shared
@@ -304,6 +305,10 @@ final class _AgentFormState extends State<_AgentForm> {
       defaultModelId: _modelId,
       toolsConfig: _customize ? _serializeTools() : null,
       approvalConfig: _customize ? _serializeApproval() : null,
+      // An update sends every field, and this form does not edit the workflow
+      // or skills (their own sections do), so carry them through unchanged.
+      graphConfig: _agent?.graphConfig,
+      skillsConfig: _agent?.skillsConfig,
       workspaceUuid: _scope.isEmpty ? null : _scope,
       enabled: _enabled,
     );
@@ -327,6 +332,22 @@ final class _AgentFormState extends State<_AgentForm> {
       if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _openChat() async {
+    final AgentInfo? agent = _agent;
+    if (agent == null || _isBusy || !widget.controller.isConnected) return;
+    try {
+      await widget.controller.openAgentChat(agent);
+    } on Object catch (error) {
+      if (mounted) {
+        showAppSnack(
+          context,
+          "Couldn't open a chat: ${describe(error)}",
+          isError: true,
+        );
+      }
     }
   }
 
@@ -456,6 +477,55 @@ final class _AgentFormState extends State<_AgentForm> {
                               }),
                       ),
                       if (_customize) ..._buildPolicy(context, colors),
+                      const SizedBox(height: 24),
+                      const AppSectionHeading(title: 'Workflow'),
+                      const SizedBox(height: 4),
+                      Text(
+                        'The steps that guide this agent through its job. '
+                        'Every turn, chat or triggered, follows them.',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_agent case final AgentInfo agent) ...<Widget>[
+                        AgentWorkflowSection(
+                          rest: () => widget.controller.repository?.rest,
+                          saveAgent: widget.controller.updateAgent,
+                          agent: agent,
+                        ),
+                        const SizedBox(height: 24),
+                        const AppSectionHeading(title: 'Skills'),
+                        const SizedBox(height: 8),
+                        AgentSkillsSection(
+                          rest: () => widget.controller.repository?.rest,
+                          saveAgent: widget.controller.updateAgent,
+                          agent: agent,
+                        ),
+                      ] else
+                        const AppEmptyMessage(
+                          'Save the agent first, then give it a workflow and '
+                          'skills.',
+                        ),
+                      const SizedBox(height: 24),
+                      const AppSectionHeading(title: 'Triggers'),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Run this agent unattended: on a schedule, in a loop, '
+                        'or from an internal event.',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_agent case final AgentInfo agent)
+                        _AgentTriggersSection(
+                          controller: widget.controller,
+                          agent: agent,
+                        )
+                      else
+                        const AppEmptyMessage(
+                          'Save the agent first, then add triggers to run it '
+                          'automatically.',
+                        ),
                       if (_agent case final AgentInfo agent) ...<Widget>[
                         const SizedBox(height: 20),
                         _buildMetadata(agent),
@@ -571,7 +641,16 @@ final class _AgentFormState extends State<_AgentForm> {
                       : widget.controller.cancelAgentCreation,
                   icon: FluentIcons.dismiss_20_regular,
                 )
-              else
+              else ...<Widget>[
+                AppIconButton(
+                  outlined: true,
+                  tooltip: 'Open chat with this agent',
+                  onPressed: _isBusy || !widget.controller.isConnected
+                      ? null
+                      : _openChat,
+                  icon: FluentIcons.chat_20_regular,
+                ),
+                AppSpacing.controlGap,
                 AppIconButton(
                   outlined: true,
                   tooltip: 'Delete agent',
@@ -582,6 +661,7 @@ final class _AgentFormState extends State<_AgentForm> {
                   busy: _isDeleting,
                   icon: FluentIcons.delete_20_regular,
                 ),
+              ],
               AppSpacing.controlGap,
               AppIconButton(
                 outlined: true,
@@ -759,3 +839,669 @@ final class _AgentFormState extends State<_AgentForm> {
         '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
   }
 }
+
+/// The triggers of one saved agent: a row per trigger with edit, run-now and
+/// delete actions, an "Add trigger" button, and an empty hint when there are
+/// none. Built entirely from the shared form kit. The editor is
+/// [_TriggerEditorDialog].
+final class _AgentTriggersSection extends StatefulWidget {
+  const _AgentTriggersSection({required this.controller, required this.agent});
+
+  final DashboardController controller;
+  final AgentInfo agent;
+
+  @override
+  State<_AgentTriggersSection> createState() => _AgentTriggersSectionState();
+}
+
+final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
+  List<TriggerInfo> _triggers = const <TriggerInfo>[];
+  bool _isLoading = true;
+  bool _isBusy = false;
+  Object? _error;
+  int _loadVersion = 0;
+
+  RestEngineClient? get _rest => widget.controller.repository?.rest;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(covariant _AgentTriggersSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agent.uuid != widget.agent.uuid) unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final RestEngineClient? rest = _rest;
+    final int version = ++_loadVersion;
+    if (rest == null) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _error = StateError('The Subconscious engine is not connected.');
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
+    try {
+      final List<TriggerInfo> loaded = await rest
+          .listTriggers(widget.agent.uuid)
+          .timeout(DashboardController.requestTimeout);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _triggers = loaded;
+        _isLoading = false;
+      });
+    } on Object catch (error) {
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _error = error;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _addOrEdit([TriggerInfo? trigger]) async {
+    final RestEngineClient? rest = _rest;
+    if (rest == null || _isBusy) return;
+    final TriggerRequest? request = await showAppDialog<TriggerRequest>(
+      context: context,
+      builder: (BuildContext context) =>
+          _TriggerEditorDialog(trigger: trigger),
+    );
+    if (request == null || !mounted) return;
+    setState(() {
+      _isBusy = true;
+      _error = null;
+    });
+    try {
+      if (trigger == null) {
+        await rest
+            .createTrigger(widget.agent.uuid, request)
+            .timeout(DashboardController.requestTimeout);
+      } else {
+        await rest
+            .updateTrigger(
+              agentUuid: widget.agent.uuid,
+              triggerId: trigger.uuid,
+              trigger: request,
+            )
+            .timeout(DashboardController.requestTimeout);
+      }
+      await _load();
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _delete(TriggerInfo trigger) async {
+    final RestEngineClient? rest = _rest;
+    if (rest == null || _isBusy) return;
+    final bool confirmed = await showAppConfirmDialog(
+      context: context,
+      title: 'Delete trigger?',
+      message:
+          'Delete “${trigger.name ?? trigger.kind}”? This cannot be undone.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() {
+      _isBusy = true;
+      _error = null;
+    });
+    try {
+      await rest
+          .deleteTrigger(widget.agent.uuid, trigger.uuid)
+          .timeout(DashboardController.requestTimeout);
+      await _load();
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _fire(TriggerInfo trigger) async {
+    final RestEngineClient? rest = _rest;
+    if (rest == null || _isBusy) return;
+    setState(() {
+      _isBusy = true;
+      _error = null;
+    });
+    try {
+      final Map<String, dynamic> outcome = await rest
+          .fireTrigger(widget.agent.uuid, trigger.uuid)
+          .timeout(DashboardController.requestTimeout);
+      if (mounted) {
+        showAppSnack(context, _describeOutcome(trigger, outcome));
+      }
+      await _load();
+    } on Object catch (error) {
+      if (mounted) {
+        showAppSnack(
+          context,
+          "Couldn't run the trigger: ${_AgentFormState.describe(error)}",
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  static String _describeOutcome(
+    TriggerInfo trigger,
+    Map<String, dynamic> outcome,
+  ) {
+    final String name = trigger.name ?? trigger.kind;
+    final Object? status = outcome['status'] ?? outcome['outcome'];
+    if (status is String && status.isNotEmpty) {
+      return 'Ran “$name”: $status';
+    }
+    return 'Ran “$name”.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (_isLoading)
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.all(12),
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        else if (_triggers.isEmpty)
+          const AppEmptyMessage('No triggers yet.')
+        else
+          for (final TriggerInfo trigger in _triggers)
+            AppListRow(
+              flush: true,
+              trailingInteractive: true,
+              leading: Icon(_triggerIcon(trigger.kind)),
+              title: trigger.name?.trim().isNotEmpty ?? false
+                  ? trigger.name!
+                  : _triggerKindLabel(trigger.kind),
+              subtitle: _triggerSummary(trigger),
+              onTap: _isBusy ? null : () => unawaited(_addOrEdit(trigger)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (!trigger.enabled)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: AppBadge('Off'),
+                    ),
+                  AppIconButton(
+                    size: AppIconButtonSize.small,
+                    tooltip: 'Run now',
+                    icon: FluentIcons.play_20_regular,
+                    onPressed: _isBusy ? null : () => unawaited(_fire(trigger)),
+                  ),
+                  AppIconButton(
+                    size: AppIconButtonSize.small,
+                    tooltip: 'Edit trigger',
+                    icon: FluentIcons.edit_20_regular,
+                    onPressed: _isBusy
+                        ? null
+                        : () => unawaited(_addOrEdit(trigger)),
+                  ),
+                  AppIconButton(
+                    size: AppIconButtonSize.small,
+                    tooltip: 'Delete trigger',
+                    icon: FluentIcons.delete_20_regular,
+                    destructive: true,
+                    onPressed: _isBusy
+                        ? null
+                        : () => unawaited(_delete(trigger)),
+                  ),
+                ],
+              ),
+            ),
+        if (_error case final Object error)
+          AppFormError(
+            error: 'Trigger operation failed: '
+                '${_AgentFormState.describe(error)}',
+          ),
+        const SizedBox(height: 8),
+        AppButtonRow(
+          children: <Widget>[
+            FilledButton.icon(
+              onPressed: _isBusy ? null : () => unawaited(_addOrEdit()),
+              icon: const Icon(FluentIcons.add_20_regular, size: 18),
+              label: const Text('Add trigger'),
+            ),
+          ],
+        ),
+        // A thin divider under the actions keeps the section apart from the
+        // metadata below it.
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Divider(height: 1, color: colors.outlineVariant),
+        ),
+      ],
+    );
+  }
+
+  static IconData _triggerIcon(String kind) => switch (kind) {
+    'schedule' => FluentIcons.calendar_clock_20_regular,
+    'loop' => FluentIcons.arrow_repeat_all_20_regular,
+    'external' => FluentIcons.flash_20_regular,
+    _ => FluentIcons.bot_20_regular,
+  };
+
+  static String _triggerKindLabel(String kind) => switch (kind) {
+    'schedule' => 'Schedule',
+    'loop' => 'Loop',
+    'external' => 'External event',
+    _ => kind,
+  };
+
+  /// A one-line summary of the trigger's kind and spec for the row subtitle.
+  static String _triggerSummary(TriggerInfo trigger) {
+    final Map<String, dynamic> spec = _decodeSpec(trigger.spec);
+    final String detail = switch (trigger.kind) {
+      'schedule' => _scheduleSummary(spec),
+      'loop' => 'loop',
+      'external' =>
+        'event ${(spec['event'] as String?)?.trim().isNotEmpty ?? false ? spec['event'] : '(any)'}',
+      _ => trigger.kind,
+    };
+    final String status = trigger.enabled ? 'enabled' : 'disabled';
+    return '${_triggerKindLabel(trigger.kind)} · $detail · $status';
+  }
+
+  static String _scheduleSummary(Map<String, dynamic> spec) {
+    switch (spec['mode']) {
+      case 'interval':
+        final Object? seconds = spec['seconds'];
+        return 'every ${seconds is num ? seconds.toInt() : '?'}s';
+      case 'cron':
+        return 'cron ${spec['expr'] ?? ''}'.trim();
+      case 'at':
+        final String iso = spec['iso'] as String? ?? '';
+        final String repeat = spec['repeat'] as String? ?? 'none';
+        return repeat == 'none' ? 'at $iso' : 'at $iso ($repeat)';
+      default:
+        return 'schedule';
+    }
+  }
+
+  static Map<String, dynamic> _decodeSpec(String raw) {
+    if (raw.trim().isEmpty) return <String, dynamic>{};
+    try {
+      final Object? decoded = jsonDecode(raw);
+      return decoded is Map
+          ? decoded.map(
+              (Object? key, Object? value) => MapEntry('$key', value),
+            )
+          : <String, dynamic>{};
+    } on FormatException {
+      return <String, dynamic>{};
+    }
+  }
+}
+
+/// The create/edit form for one trigger, shown in an [AppDialog]. It pops a
+/// [TriggerRequest] (or null on cancel). Every field is a shared-kit widget.
+final class _TriggerEditorDialog extends StatefulWidget {
+  const _TriggerEditorDialog({this.trigger});
+
+  /// Null while creating a trigger.
+  final TriggerInfo? trigger;
+
+  @override
+  State<_TriggerEditorDialog> createState() => _TriggerEditorDialogState();
+}
+
+final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _prompt;
+
+  // Schedule: interval / cron / at.
+  late final TextEditingController _intervalSeconds;
+  late final TextEditingController _cronExpr;
+  late final TextEditingController _atIso;
+
+  // Loop.
+  late final TextEditingController _loopMaxIterations;
+  late final TextEditingController _loopStopWhen;
+  late final TextEditingController _loopCooldown;
+
+  // External.
+  late final TextEditingController _externalEvent;
+
+  String _kind = 'schedule';
+  String _scheduleMode = 'interval';
+  String _atRepeat = 'none';
+  bool _enabled = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final TriggerInfo? trigger = widget.trigger;
+    final Map<String, dynamic> spec =
+        _AgentTriggersSectionState._decodeSpec(trigger?.spec ?? '');
+    _kind = trigger?.kind ?? 'schedule';
+    _enabled = trigger?.enabled ?? true;
+    _name = TextEditingController(text: trigger?.name ?? '');
+    _prompt = TextEditingController(text: trigger?.prompt ?? '');
+
+    _scheduleMode = _kind == 'schedule'
+        ? (spec['mode'] as String? ?? 'interval')
+        : 'interval';
+    _intervalSeconds = TextEditingController(
+      text: spec['mode'] == 'interval' && spec['seconds'] is num
+          ? '${(spec['seconds'] as num).toInt()}'
+          : '3600',
+    );
+    _cronExpr = TextEditingController(
+      text: spec['mode'] == 'cron' ? (spec['expr'] as String? ?? '') : '',
+    );
+    _atIso = TextEditingController(
+      text: spec['mode'] == 'at' ? (spec['iso'] as String? ?? '') : '',
+    );
+    _atRepeat = spec['mode'] == 'at'
+        ? (spec['repeat'] as String? ?? 'none')
+        : 'none';
+
+    _loopMaxIterations = TextEditingController(
+      text: _kind == 'loop' && spec['max_iterations'] is num
+          ? '${(spec['max_iterations'] as num).toInt()}'
+          : '',
+    );
+    _loopStopWhen = TextEditingController(
+      text: _kind == 'loop' ? (spec['stop_when'] as String? ?? '') : '',
+    );
+    _loopCooldown = TextEditingController(
+      text: _kind == 'loop' && spec['cooldown_seconds'] is num
+          ? '${(spec['cooldown_seconds'] as num).toInt()}'
+          : '0',
+    );
+    _externalEvent = TextEditingController(
+      text: _kind == 'external' ? (spec['event'] as String? ?? '') : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    for (final TextEditingController controller in <TextEditingController>[
+      _name,
+      _prompt,
+      _intervalSeconds,
+      _cronExpr,
+      _atIso,
+      _loopMaxIterations,
+      _loopStopWhen,
+      _loopCooldown,
+      _externalEvent,
+    ]) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Serializes the kind-specific fields to the JSON the engine expects, or
+  /// sets [_error] and returns null when a field is invalid.
+  String? _spec() {
+    switch (_kind) {
+      case 'schedule':
+        switch (_scheduleMode) {
+          case 'interval':
+            final int? seconds = int.tryParse(_intervalSeconds.text.trim());
+            if (seconds == null || seconds <= 0) {
+              _error = 'Enter the interval in whole seconds.';
+              return null;
+            }
+            return jsonEncode(<String, dynamic>{
+              'mode': 'interval',
+              'seconds': seconds,
+            });
+          case 'cron':
+            final String expr = _cronExpr.text.trim();
+            if (expr.isEmpty) {
+              _error = 'Enter a cron expression (m h dom mon dow).';
+              return null;
+            }
+            return jsonEncode(<String, dynamic>{'mode': 'cron', 'expr': expr});
+          case 'at':
+            final String iso = _atIso.text.trim();
+            if (DateTime.tryParse(iso) == null) {
+              _error = 'Enter a valid ISO 8601 date and time.';
+              return null;
+            }
+            return jsonEncode(<String, dynamic>{
+              'mode': 'at',
+              'iso': iso,
+              'repeat': _atRepeat,
+            });
+          default:
+            _error = 'Choose a schedule mode.';
+            return null;
+        }
+      case 'loop':
+        final String rawMax = _loopMaxIterations.text.trim();
+        final int? maxIterations = rawMax.isEmpty
+            ? null
+            : int.tryParse(rawMax);
+        if (rawMax.isNotEmpty && (maxIterations == null || maxIterations <= 0)) {
+          _error = 'Max iterations must be a whole number, or leave it empty.';
+          return null;
+        }
+        final int cooldown = int.tryParse(_loopCooldown.text.trim()) ?? 0;
+        return jsonEncode(<String, dynamic>{
+          'max_iterations': maxIterations,
+          'stop_when': _loopStopWhen.text.trim(),
+          'cooldown_seconds': cooldown,
+        });
+      case 'external':
+        final String event = _externalEvent.text.trim();
+        return jsonEncode(
+          event.isEmpty ? <String, dynamic>{} : <String, dynamic>{'event': event},
+        );
+      default:
+        return jsonEncode(<String, dynamic>{});
+    }
+  }
+
+  void _submit() {
+    final String prompt = _prompt.text.trim();
+    if (prompt.isEmpty) {
+      setState(() => _error = 'Enter the prompt the trigger runs.');
+      return;
+    }
+    _error = null;
+    final String? spec = _spec();
+    if (spec == null) {
+      setState(() {});
+      return;
+    }
+    final String name = _name.text.trim();
+    Navigator.of(context).pop(
+      TriggerRequest(
+        name: name.isEmpty ? null : name,
+        kind: _kind,
+        spec: spec,
+        prompt: prompt,
+        enabled: _enabled,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => AppDialog(
+    title: widget.trigger == null ? 'Add trigger' : 'Edit trigger',
+    width: 420,
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        AppTextField(
+          label: 'Name',
+          controller: _name,
+          hintText: 'Optional name',
+          textInputAction: TextInputAction.next,
+        ),
+        const AppFieldLabel('Kind'),
+        AppDropdownField<String>(
+          value: _kind,
+          items: const <DropdownMenuItem<String>>[
+            DropdownMenuItem<String>(value: 'schedule', child: Text('Schedule')),
+            DropdownMenuItem<String>(value: 'loop', child: Text('Loop')),
+            DropdownMenuItem<String>(
+              value: 'external',
+              child: Text('External event'),
+            ),
+          ],
+          onChanged: (String? value) {
+            if (value == null) return;
+            setState(() {
+              _kind = value;
+              _error = null;
+            });
+          },
+        ),
+        ..._buildKindFields(),
+        AppTextField(
+          label: 'Prompt',
+          controller: _prompt,
+          minLines: 3,
+          maxLines: 8,
+          hintText: 'What the agent should do when this trigger fires',
+        ),
+        const SizedBox(height: 8),
+        AppSwitchTile(
+          title: 'Enabled',
+          value: _enabled,
+          onChanged: (bool value) => setState(() => _enabled = value),
+        ),
+        if (_error case final String error) AppFormError(error: error),
+      ],
+    ),
+    actions: <Widget>[
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _submit,
+        child: Text(widget.trigger == null ? 'Add' : 'Save'),
+      ),
+    ],
+  );
+
+  List<Widget> _buildKindFields() => switch (_kind) {
+    'schedule' => <Widget>[
+      const AppFieldLabel('Mode'),
+      AppDropdownField<String>(
+        value: _scheduleMode,
+        items: const <DropdownMenuItem<String>>[
+          DropdownMenuItem<String>(value: 'interval', child: Text('Interval')),
+          DropdownMenuItem<String>(value: 'cron', child: Text('Cron')),
+          DropdownMenuItem<String>(value: 'at', child: Text('At a time')),
+        ],
+        onChanged: (String? value) {
+          if (value == null) return;
+          setState(() {
+            _scheduleMode = value;
+            _error = null;
+          });
+        },
+      ),
+      ...switch (_scheduleMode) {
+        'interval' => <Widget>[
+          AppTextField(
+            label: 'Every (seconds)',
+            controller: _intervalSeconds,
+            keyboardType: TextInputType.number,
+            inputFormatters: <TextInputFormatter>[
+              FilteringTextInputFormatter.digitsOnly,
+            ],
+            hintText: '3600',
+          ),
+        ],
+        'cron' => <Widget>[
+          AppTextField(
+            label: 'Cron expression',
+            controller: _cronExpr,
+            hintText: 'm h dom mon dow',
+          ),
+        ],
+        'at' => <Widget>[
+          AppTextField(
+            label: 'At (ISO 8601)',
+            controller: _atIso,
+            hintText: '2025-01-31T09:00:00Z',
+          ),
+          const AppFieldLabel('Repeat'),
+          AppDropdownField<String>(
+            value: _atRepeat,
+            items: const <DropdownMenuItem<String>>[
+              DropdownMenuItem<String>(value: 'none', child: Text('None')),
+              DropdownMenuItem<String>(value: 'daily', child: Text('Daily')),
+              DropdownMenuItem<String>(value: 'weekly', child: Text('Weekly')),
+            ],
+            onChanged: (String? value) {
+              if (value == null) return;
+              setState(() => _atRepeat = value);
+            },
+          ),
+        ],
+        _ => <Widget>[],
+      },
+    ],
+    'loop' => <Widget>[
+      AppTextField(
+        label: 'Max iterations (optional)',
+        controller: _loopMaxIterations,
+        keyboardType: TextInputType.number,
+        inputFormatters: <TextInputFormatter>[
+          FilteringTextInputFormatter.digitsOnly,
+        ],
+        hintText: 'Leave empty for no limit',
+      ),
+      AppTextField(
+        label: 'Stop when',
+        controller: _loopStopWhen,
+        minLines: 2,
+        maxLines: 4,
+        hintText: 'Describe when the loop should stop',
+      ),
+      AppTextField(
+        label: 'Cooldown (seconds)',
+        controller: _loopCooldown,
+        keyboardType: TextInputType.number,
+        inputFormatters: <TextInputFormatter>[
+          FilteringTextInputFormatter.digitsOnly,
+        ],
+        hintText: '0',
+      ),
+    ],
+    'external' => <Widget>[
+      AppTextField(
+        label: 'Event name',
+        controller: _externalEvent,
+        hintText: 'Optional event name',
+      ),
+    ],
+    _ => <Widget>[],
+  };
+}
+

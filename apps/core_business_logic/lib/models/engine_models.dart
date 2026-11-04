@@ -167,6 +167,7 @@ final class ThreadInfo {
     this.description,
     this.defaultModelId,
     this.toolsConfig,
+    this.agentUuid,
     this.createdAt,
     this.updatedAt,
   });
@@ -177,6 +178,11 @@ final class ThreadInfo {
   final String? description;
   final String? defaultModelId;
   final String? toolsConfig;
+
+  /// The agent this thread is bound to, when one is. A bound thread resolves
+  /// that agent's instructions/model/tools/approval for every turn. Null is an
+  /// ordinary human thread. Older engines do not report it, so it stays null.
+  final String? agentUuid;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -192,6 +198,7 @@ final class ThreadInfo {
     description: _stringValue(json, 'description', 'description'),
     defaultModelId: _stringValue(json, 'defaultModelId', 'default_model_id'),
     toolsConfig: _stringValue(json, 'toolsConfig', 'tools_config'),
+    agentUuid: _stringValue(json, 'agentUuid', 'agent_uuid'),
     createdAt: _dateTimeFromJson(_jsonValue(json, 'createdAt', 'created_at')),
     updatedAt: _dateTimeFromJson(_jsonValue(json, 'updatedAt', 'updated_at')),
   );
@@ -205,6 +212,11 @@ final class ChatMessage {
     required this.content,
     this.createdAt,
     this.attachments = const <MessageAttachment>[],
+    this.authorAgentUuid,
+    this.elapsed,
+    this.totalTokens,
+    this.inputTokens,
+    this.outputTokens,
   });
   final String uuid;
   final String threadUuid;
@@ -215,6 +227,17 @@ final class ChatMessage {
   /// Files sent with the message, kept by the engine.
   final List<MessageAttachment> attachments;
 
+  /// The agent that authored this message, when one did. Null means the human user or the
+  /// thread's own assistant. `role` still carries user/assistant/system/tool.
+  final String? authorAgentUuid;
+
+  /// Per-turn telemetry for the final assistant answer, as stored by the engine. Null on
+  /// user/system/tool messages and on assistant messages older than the telemetry migration.
+  final Duration? elapsed;
+  final int? totalTokens;
+  final int? inputTokens;
+  final int? outputTokens;
+
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
     uuid: json['uuid'] as String,
     threadUuid: json['threadUuid'] as String,
@@ -222,6 +245,11 @@ final class ChatMessage {
     content: json['content'] as String,
     createdAt: _dateTimeFromJson(json['createdAt']),
     attachments: MessageAttachment.listFromJson(json['attachments']),
+    authorAgentUuid: json['authorAgentUuid'] as String?,
+    elapsed: _durationFromMs(json['elapsedMs']),
+    totalTokens: _intOrNull(json['totalTokens']),
+    inputTokens: _intOrNull(json['inputTokens']),
+    outputTokens: _intOrNull(json['outputTokens']),
   );
   Map<String, dynamic> toJson() => <String, dynamic>{
     'uuid': uuid,
@@ -232,10 +260,20 @@ final class ChatMessage {
       'attachments': <Map<String, dynamic>>[
         for (final MessageAttachment item in attachments) item.toJson(),
       ],
+    if (authorAgentUuid != null) 'authorAgentUuid': authorAgentUuid,
     if (_dateTimeToJson(createdAt) != null)
       'createdAt': _dateTimeToJson(createdAt),
+    if (elapsed != null) 'elapsedMs': elapsed!.inMilliseconds,
+    if (totalTokens != null) 'totalTokens': totalTokens,
+    if (inputTokens != null) 'inputTokens': inputTokens,
+    if (outputTokens != null) 'outputTokens': outputTokens,
   };
 }
+
+Duration? _durationFromMs(Object? value) =>
+    value is num ? Duration(milliseconds: value.toInt()) : null;
+
+int? _intOrNull(Object? value) => value is num ? value.toInt() : null;
 
 /// What a model can do. `null` means unknown, which is not the same as false.
 ///
@@ -1312,6 +1350,8 @@ final class AgentInfo {
     this.defaultModelId,
     this.toolsConfig,
     this.approvalConfig,
+    this.graphConfig,
+    this.skillsConfig,
     this.workspaceUuid,
     this.enabled = true,
     this.createdAt,
@@ -1324,12 +1364,59 @@ final class AgentInfo {
   final String? defaultModelId;
   final String? toolsConfig;
   final String? approvalConfig;
+
+  /// The agent's own workflow graph (the engine's graph JSON); null runs the
+  /// engine's default graph.
+  final String? graphConfig;
+
+  /// JSON list of skill names the agent works with; null inherits the
+  /// workspace's selection.
+  final String? skillsConfig;
   final String? workspaceUuid;
   final bool enabled;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
   bool get isAccountWide => workspaceUuid == null;
+  bool get hasGraph => graphConfig != null;
+
+  /// The skill names the agent works with, or null to inherit.
+  List<String>? get skills {
+    final String? raw = skillsConfig;
+    if (raw == null) return null;
+    try {
+      final Object? value = jsonDecode(raw);
+      return value is List
+          ? <String>[
+              for (final Object? item in value)
+                if (item is String) item,
+            ]
+          : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// This agent as a full update request. An update sends every field, so
+  /// start from this and override only what changes; anything left out would
+  /// be cleared on the engine.
+  AgentRequest toRequest({
+    String? graphConfig,
+    bool clearGraph = false,
+    String? skillsConfig,
+    bool clearSkills = false,
+  }) => AgentRequest(
+    name: name,
+    description: description,
+    instructions: instructions,
+    defaultModelId: defaultModelId,
+    toolsConfig: toolsConfig,
+    approvalConfig: approvalConfig,
+    graphConfig: clearGraph ? null : (graphConfig ?? this.graphConfig),
+    skillsConfig: clearSkills ? null : (skillsConfig ?? this.skillsConfig),
+    workspaceUuid: workspaceUuid,
+    enabled: enabled,
+  );
 
   factory AgentInfo.fromJson(Map<String, dynamic> json) => AgentInfo(
     uuid:
@@ -1341,6 +1428,8 @@ final class AgentInfo {
     defaultModelId: _stringValue(json, 'defaultModelId', 'default_model_id'),
     toolsConfig: _stringValue(json, 'toolsConfig', 'tools_config'),
     approvalConfig: _stringValue(json, 'approvalConfig', 'approval_config'),
+    graphConfig: _stringValue(json, 'graphConfig', 'graph_config'),
+    skillsConfig: _stringValue(json, 'skillsConfig', 'skills_config'),
     workspaceUuid: _stringValue(json, 'workspaceUuid', 'workspace_uuid'),
     enabled: json['enabled'] as bool? ?? true,
     createdAt: _dateTimeFromJson(_jsonValue(json, 'createdAt', 'created_at')),
@@ -1359,6 +1448,8 @@ final class AgentRequest {
     this.defaultModelId,
     this.toolsConfig,
     this.approvalConfig,
+    this.graphConfig,
+    this.skillsConfig,
     this.workspaceUuid,
     this.enabled = true,
   });
@@ -1368,6 +1459,8 @@ final class AgentRequest {
   final String? defaultModelId;
   final String? toolsConfig;
   final String? approvalConfig;
+  final String? graphConfig;
+  final String? skillsConfig;
   final String? workspaceUuid;
   final bool enabled;
 
@@ -1378,8 +1471,98 @@ final class AgentRequest {
     'defaultModelId': defaultModelId,
     'toolsConfig': toolsConfig,
     'approvalConfig': approvalConfig,
+    'graphConfig': graphConfig,
+    'skillsConfig': skillsConfig,
     'workspaceUuid': workspaceUuid,
     'enabled': enabled,
+  };
+}
+
+/// An automation that runs an agent unattended: on a schedule, in a loop, or
+/// from an internal event. `spec` is a JSON object whose shape depends on
+/// `kind` ("schedule" | "loop" | "external").
+final class TriggerInfo {
+  const TriggerInfo({
+    required this.uuid,
+    required this.agentUuid,
+    required this.kind,
+    required this.spec,
+    required this.prompt,
+    this.name,
+    this.workspaceUuid,
+    this.threadUuid,
+    this.enabled = true,
+    this.nextFireAt,
+    this.lastFiredAt,
+    this.lastStatus,
+    this.createdAt,
+    this.updatedAt,
+  });
+  final String uuid;
+  final String agentUuid;
+  final String kind;
+  final String spec;
+  final String prompt;
+  final String? name;
+  final String? workspaceUuid;
+  final String? threadUuid;
+  final bool enabled;
+  final DateTime? nextFireAt;
+  final DateTime? lastFiredAt;
+  final String? lastStatus;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  factory TriggerInfo.fromJson(Map<String, dynamic> json) => TriggerInfo(
+    uuid:
+        _stringValue(json, 'uuid', 'uuid') ??
+        (throw const FormatException('Trigger uuid is required.')),
+    agentUuid:
+        _stringValue(json, 'agentUuid', 'agent_uuid') ??
+        (throw const FormatException('Trigger agentUuid is required.')),
+    kind: _stringValue(json, 'kind', 'kind') ?? 'schedule',
+    spec: _stringValue(json, 'spec', 'spec') ?? '{}',
+    prompt: _stringValue(json, 'prompt', 'prompt') ?? '',
+    name: _stringValue(json, 'name', 'name'),
+    workspaceUuid: _stringValue(json, 'workspaceUuid', 'workspace_uuid'),
+    threadUuid: _stringValue(json, 'threadUuid', 'thread_uuid'),
+    enabled: json['enabled'] as bool? ?? true,
+    nextFireAt: _dateTimeFromJson(_jsonValue(json, 'nextFireAt', 'next_fire_at')),
+    lastFiredAt: _dateTimeFromJson(_jsonValue(json, 'lastFiredAt', 'last_fired_at')),
+    lastStatus: _stringValue(json, 'lastStatus', 'last_status'),
+    createdAt: _dateTimeFromJson(_jsonValue(json, 'createdAt', 'created_at')),
+    updatedAt: _dateTimeFromJson(_jsonValue(json, 'updatedAt', 'updated_at')),
+  );
+}
+
+/// The editable state of a trigger. Only the fields present are applied by the
+/// engine, so a create sends `kind` and `prompt` and an edit sends what changed.
+final class TriggerRequest {
+  const TriggerRequest({
+    this.name,
+    this.kind,
+    this.spec,
+    this.prompt,
+    this.workspaceUuid,
+    this.threadUuid,
+    this.enabled,
+  });
+  final String? name;
+  final String? kind;
+  final String? spec;
+  final String? prompt;
+  final String? workspaceUuid;
+  final String? threadUuid;
+  final bool? enabled;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    if (name != null) 'name': name,
+    if (kind != null) 'kind': kind,
+    if (spec != null) 'spec': spec,
+    if (prompt != null) 'prompt': prompt,
+    if (workspaceUuid != null) 'workspaceUuid': workspaceUuid,
+    if (threadUuid != null) 'threadUuid': threadUuid,
+    if (enabled != null) 'enabled': enabled,
   };
 }
 

@@ -162,6 +162,10 @@ class AgentDto(WireModel):
     # JSON objects in the thread/workspace formats; null inherits the workspace's.
     tools_config: str | None = None
     approval_config: str | None = None
+    # The agent's own workflow graph (GraphSchema JSON); null runs the default graph.
+    graph_config: str | None = None
+    # JSON list of skill names the agent works with; null inherits the selection.
+    skills_config: str | None = None
     # Null: account-wide.
     workspace_uuid: str | None = None
     enabled: bool = True
@@ -179,7 +183,43 @@ class UpsertAgentRequest(WireModel):
     default_model_id: str | None = None
     tools_config: str | None = None
     approval_config: str | None = None
+    graph_config: str | None = None
+    skills_config: str | None = None
     workspace_uuid: str | None = None
+    enabled: bool | None = None
+
+
+class TriggerDto(WireModel):
+    """An automation that runs an agent unattended."""
+
+    uuid: str
+    agent_uuid: str
+    workspace_uuid: str | None = None
+    thread_uuid: str | None = None
+    name: str | None = None
+    # "schedule" | "loop" | "external".
+    kind: str
+    # JSON object; shape depends on ``kind`` (see services.trigger_schedule / trigger_definitions).
+    spec: str
+    prompt: str
+    enabled: bool
+    next_fire_at: datetime | None = None
+    last_fired_at: datetime | None = None
+    last_status: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpsertTriggerRequest(WireModel):
+    """Create or change a trigger. On change only fields present in the body are applied.
+    ``kind`` and ``prompt`` are required to create."""
+
+    name: str | None = None
+    kind: str | None = None
+    spec: str | None = None
+    prompt: str | None = None
+    workspace_uuid: str | None = None
+    thread_uuid: str | None = None
     enabled: bool | None = None
 
 

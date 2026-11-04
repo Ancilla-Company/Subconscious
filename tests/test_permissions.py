@@ -149,6 +149,8 @@ def test_tools_that_force_approval_can_never_be_remembered():
     # NEVER_REMEMBER must cover every set the tool builders use to force approval.
     assert tool_management.FORCED_APPROVAL <= NEVER_REMEMBER
     assert agent_tools.FORCED_APPROVAL <= NEVER_REMEMBER
+    from subconscious_engine.services import agent_graph_tools
+    assert agent_graph_tools.FORCED_APPROVAL <= NEVER_REMEMBER
     ui = set(re.findall(r'"(\w+_ui_\w+|navigate_ui|open_ui_workspace_file|set_workspace_builtin_tool_enabled)"',
                         open(websocket_module.__file__, encoding="utf-8").read()))
     assert {"set_ui_theme_color", "navigate_ui"} <= ui <= NEVER_REMEMBER

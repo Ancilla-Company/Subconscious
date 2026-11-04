@@ -105,6 +105,8 @@ void main() {
         'defaultModelId': null,
         'toolsConfig': null,
         'approvalConfig': null,
+        'graphConfig': null,
+        'skillsConfig': null,
         'workspaceUuid': null,
         'enabled': true,
       });

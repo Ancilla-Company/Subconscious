@@ -309,11 +309,13 @@ def test_client_tool_round_trip_error_and_timeout(tmp_path):
             task = asyncio.create_task(names["browser__read_page"].function())
             await asyncio.sleep(0)
             await answer(ok=False, error="tab is gone")
-            with pytest.raises(RuntimeError, match="tab is gone"):
-                await task
+            # A failed client tool returns an error result instead of raising, so the
+            # turn survives, the card fails with the reason and the model can read it.
+            assert await task == {"status": "error", "error": "tab is gone"}
 
-            with pytest.raises(RuntimeError, match="did not answer"):
-                await names["browser__slow"].function()
+            timed_out = await names["browser__slow"].function()
+            assert timed_out["status"] == "error"
+            assert "did not answer" in timed_out["error"]
             assert session.pending_client_tools == {}
         finally:
             await app.state.configured_tools.close()

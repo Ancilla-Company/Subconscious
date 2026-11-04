@@ -61,7 +61,7 @@ void main() {
       final TaskEvent? event = parseTaskEvent(
         frame('chat.tool_call', <String, dynamic>{
           'tool_call_id': 'c1',
-          'tool_name': 'get_note',
+          'tool_name': 'recall',
           'status': 'completed',
         }, id: 'task-9'),
       );
@@ -113,7 +113,7 @@ void main() {
       expect(denied.approval, 'denied');
 
       final ToolCallInfo ok = ToolCallInfo.tryParseRecord(
-        jsonEncode(<String, dynamic>{'toolName': 'get_note', 'output': 'x', 'outcome': 'success'}),
+        jsonEncode(<String, dynamic>{'toolName': 'recall', 'output': 'x', 'outcome': 'success'}),
         id: 'm3',
       )!;
       expect(ok.status, 'completed');

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 from collections.abc import Callable, Collection, Sequence
+import inspect
 from dataclasses import dataclass, field
 import json
 import re
@@ -33,8 +34,8 @@ from subconscious_engine.configuration.models import ModelConfig
 from subconscious_engine.hive.authz import THIN_CLIENT
 from subconscious_engine.locality import is_local_peer
 from subconscious_engine.tool_events import EVENT_TYPE as TOOL_CALL_EVENT
-from subconscious_engine.tool_events import PROGRESS_EVENT_TYPE, progress_sink
-from subconscious_engine.turn_log import TurnLog
+from subconscious_engine.tool_events import PROGRESS_EVENT_TYPE, progress_sink, tool_call_event
+from subconscious_engine.turn_log import TurnLog, TurnTelemetry
 from subconscious_engine.services.configured_tools import NAME_SEPARATOR, unique_name
 from subconscious_engine.services.skills import (
     NONE_INDEX as NO_SKILLS_INDEX, SkillService, build_skills_index, read_skill_tool, select_skills,
@@ -42,6 +43,9 @@ from subconscious_engine.services.skills import (
 from subconscious_engine.media.adapt import plan_attachments
 from subconscious_engine.media.attach import media_ids, resolve_media
 from subconscious_engine.media.routes import store_for
+from subconscious_engine.services.agent_runtime import (
+    AgentRun, agent_hop_chain, compiled_agent_graph, load_agent, resolve_agent_run,
+)
 from subconscious_engine.services.messages import attachment_dto
 from subconscious_engine.storage.models import ConversationThread, Message, MessageMedia, Workspace, utc_now
 from subconscious_engine.tools import (
@@ -244,11 +248,62 @@ class ClientRegistry:
             self._sessions.pop(identifier, None)
             snapshot = self._snapshot_locked()
         self._notify(snapshot)
+        await self.broadcast_clients_changed()
 
     async def register_session(self, identifier: str, session: Any) -> None:
         with self._lock:
             if identifier in self._clients:
                 self._sessions[identifier] = session
+
+    async def broadcast_clients_changed(self, *, exclude_client_id: str | None = None) -> None:
+        """Tell local clients the connected-client set changed, so a GUI can offer
+        (or drop) a run-on target in the composer live. Called by the session after
+        the new client's own hello.ack, and on disconnect. The just-joined client is
+        excluded so it does not get a redundant frame right after its ack."""
+        with self._lock:
+            local = tuple(
+                (identifier, info)
+                for identifier, info in self._clients.items()
+                if identifier in self._sessions
+                and getattr(self._sessions[identifier].socket, "link", None) is None
+            )
+            recipients = tuple(
+                self._sessions[identifier]
+                for identifier, _ in local
+                if identifier != exclude_client_id
+            )
+        clients = [
+            {"id": info.client_id, "name": info.display_name, "type": info.type}
+            for _, info in local
+        ]
+        for session in recipients:
+            with logged_suppress(Exception):
+                await session._send("clients.changed", {"clients": clients})
+
+    def session_for(self, identifier: str | None) -> Any | None:
+        """The live session of a connected client, or ``None`` when it is not here."""
+        if identifier is None:
+            return None
+        with self._lock:
+            return self._sessions.get(identifier)
+
+    def info_for(self, identifier: str | None) -> ClientInfo | None:
+        """The directory info of a connected client, or ``None``."""
+        if identifier is None:
+            return None
+        with self._lock:
+            return self._clients.get(identifier)
+
+    def local_clients(self) -> tuple[ClientInfo, ...]:
+        """Clients with a live session directly on this engine (not hive peers), i.e. the ones
+        a turn can route client tool calls to. These are the composer's run-on targets."""
+        with self._lock:
+            return tuple(
+                info
+                for identifier, info in self._clients.items()
+                if identifier in self._sessions
+                and getattr(self._sessions[identifier].socket, "link", None) is None
+            )
 
     async def broadcast(
         self,
@@ -551,6 +606,12 @@ class WebSocketSession:
         await self._send(
             "client.hello.ack", {"clientId": identifier, "local": is_local_peer(self.socket)}
         )
+        # After this client's own ack, tell the already-connected local clients the
+        # set changed, so a GUI updates its composer run-on targets live. The new
+        # client is excluded: it just got its id in the ack.
+        await self.app.state.client_registry.broadcast_clients_changed(
+            exclude_client_id=identifier
+        )
 
     @property
     def active_turn(self) -> "asyncio.Task[None] | None":
@@ -617,6 +678,7 @@ class WebSocketSession:
         """Run a turn, then a follow-up turn for messages that arrived too late to steer it."""
         token = steering_source.set(lambda: self._drain_steering(turn))
         message_uuid: str | None = None
+        outcome, error = "failed", None
         try:
             while True:
                 extra = {"client_msg_uuid": message_uuid} if message_uuid else {}
@@ -642,6 +704,31 @@ class WebSocketSession:
             steering_source.reset(token)
             if turn in self.turns:
                 self.turns.remove(turn)
+            # Tell the user at the desktop a reply is ready (or failed). Cancels are
+            # the user's own doing, so they are not announced.
+            if outcome == "done":
+                self._notify_desktop(
+                    await self._turn_notification_text(turn.thread_uuid),
+                    title="Reply ready",
+                )
+            elif outcome == "failed":
+                self._notify_desktop(
+                    "The agent could not finish the turn." if not error else error,
+                    title="Turn failed",
+                )
+
+    async def _turn_notification_text(self, thread_uuid: str | None) -> str:
+        """A short 'done' line naming the thread when its title is known."""
+        if not thread_uuid:
+            return "Your agent finished the turn."
+        with logged_suppress(Exception):
+            async with self.app.state.database.session() as session:
+                thread = await session.scalar(select(ConversationThread).where(
+                    ConversationThread.uuid == thread_uuid,
+                    ConversationThread.deleted_at.is_(None)))
+                if thread is not None and (thread.title or "").strip():
+                    return f'"{thread.title.strip()}" is ready.'
+        return "Your agent finished the turn."
 
     async def _cancel(self, turn_id: Any, thread_uuid: Any = None) -> None:
         turn = self._turn_for_id(turn_id) if isinstance(turn_id, str) else None
@@ -654,6 +741,14 @@ class WebSocketSession:
 
     def _tasks(self) -> Any:
         return getattr(self.app.state, "task_manager", None)
+
+    def _notify_desktop(self, message: str, *, title: str | None = None) -> None:
+        """Raise a tray desktop notification (no-op when headless or unsupported)."""
+        notify = getattr(self.app.state, "notify_desktop", None)
+        if notify is None:
+            return
+        with logged_suppress(Exception):
+            notify(message, title)
 
     async def _realtime_start(self, frame_id: str, data: dict[str, Any]) -> None:
         """Open a realtime voice session whose agent calls run through the normal graph."""
@@ -931,9 +1026,16 @@ class WebSocketSession:
 
     def _client_group_tools(
         self, turn_id: str, tools_raw: str | None, approval: ApprovalConfig,
-        reserved: Collection[str],
+        reserved: Collection[str], target: "WebSocketSession | None" = None,
     ) -> list[Tool[Any]]:
-        """Model tools for the registered client groups, honouring ``tools_config`` and approval."""
+        """Model tools for the registered client groups, honouring ``tools_config`` and approval.
+
+        ``target`` is the client that answers the tool calls; it defaults to this session.
+        When the user chose a different connected client as the run-on target, its groups are
+        offered and its socket is asked to run them, so a turn driven from one device can reach
+        another device's client-specific tools (e.g. the browser extension's page tools).
+        """
+        answerer = target or self
         try:
             parsed = json.loads(tools_raw) if tools_raw else {}
         except json.JSONDecodeError:
@@ -943,15 +1045,15 @@ class WebSocketSession:
         used = set(reserved) | set(self.client_tools)
         operations: dict[str, str] = {}
         tools: list[Tool[Any]] = []
-        client = self.client_name or "client"
-        for group in self.client_tool_groups.values():
+        client = answerer.client_name or "client"
+        for group in answerer.client_tool_groups.values():
             for definition in group.tools:
                 if not tool_enabled(config, group.group, definition.id):
                     continue
                 base = re.sub(r"[^A-Za-z0-9_]", "_", f"{group.group}{NAME_SEPARATOR}{definition.id}")
                 name = unique_name(base, used)
                 tool: Tool[Any] = Tool.from_schema(
-                    self._client_tool_function(turn_id, group.group, definition),
+                    self._client_tool_function(turn_id, group.group, definition, target=answerer),
                     name=name,
                     description=f"[{group.title} via {client}] {definition.description}".strip(),
                     json_schema=definition.input_schema,
@@ -959,22 +1061,29 @@ class WebSocketSession:
                 tool.requires_approval = approval.requires_operation(definition.approval_operation)
                 operations[name] = definition.operation
                 tools.append(tool)
-        self.client_tool_operations = operations
+        self.client_tool_operations.update(operations)
         return tools
 
     def _client_tool_function(
-        self, turn_id: str, group: str, definition: ClientToolDefinition
+        self, turn_id: str, group: str, definition: ClientToolDefinition,
+        target: "WebSocketSession | None" = None,
     ) -> Callable[..., Any]:
         async def call(**arguments: Any) -> Any:
+            # A client tool can fail for reasons the user can fix (the extension has no access
+            # to the site, the page changed, the client did not answer). Raising would abort the
+            # whole turn and leave the tool card waiting forever; return an error result instead
+            # so the card fails, the model reads the reason and can tell the user.
             try:
                 return await self._request_client_tool(
                     turn_id, definition.id, arguments, group=group,
-                    timeout=definition.timeout_seconds,
+                    timeout=definition.timeout_seconds, target=target,
                 )
             except asyncio.TimeoutError:
-                raise RuntimeError(
-                    f"The client did not answer tool '{definition.id}' in time."
-                ) from None
+                message = f"The client did not answer tool '{definition.id}' in time."
+            except RuntimeError as error:
+                message = str(error) or f"The client tool '{definition.id}' failed."
+            _LOG.warning("api.websocket._client_tool_function: %s failed: %s", definition.id, message)
+            return {"status": "error", "error": message}
 
         return call
 
@@ -999,11 +1108,16 @@ class WebSocketSession:
     async def _request_client_tool(
         self, turn_id: str, tool_name: str, arguments: dict[str, Any], *,
         group: str | None = None, timeout: float | None = None,
+        target: "WebSocketSession | None" = None,
     ) -> Any:
+        # The answerer owns the pending future and receives the request on its own socket, so
+        # its client.tool.result resolves it. Normally that is this session; for a run-on-client
+        # turn it is the chosen client's session.
+        answerer = target or self
         request_id = uuid4().hex
         future: asyncio.Future[dict[str, Any]] = \
             asyncio.get_running_loop().create_future()
-        self.pending_client_tools[request_id] = (turn_id, future)
+        answerer.pending_client_tools[request_id] = (turn_id, future)
         try:
             payload: dict[str, Any] = {
                 "request_id": request_id,
@@ -1012,7 +1126,7 @@ class WebSocketSession:
             }
             if group is not None:
                 payload["group"] = group
-            await self._send("client.tool.request", payload, turn_id)
+            await answerer._send("client.tool.request", payload, turn_id)
             response = await asyncio.wait_for(
                 future, timeout=timeout or _CLIENT_TOOL_TIMEOUT_SECONDS
             )
@@ -1023,7 +1137,7 @@ class WebSocketSession:
                 )
             return response.get("result")
         finally:
-            self.pending_client_tools.pop(request_id, None)
+            answerer.pending_client_tools.pop(request_id, None)
 
     def _ui_tools(self, turn_id: str) -> list[Tool[Any]]:
         async def set_ui_theme_color(color: str) -> Any:
@@ -1151,6 +1265,16 @@ class WebSocketSession:
             requested_thread = data.get("thread_uuid")
             requested_workspace = data.get("workspace_uuid")
             model_id = data.get("model_id")
+            # Run-on-client: the chosen connected client answers this turn's client tool calls
+            # (its page/WebMCP tools), while the engine still runs the model. Null (or this same
+            # client) keeps the normal behaviour of asking the driving client.
+            client_executor = data.get("client_executor")
+            tool_client = self.app.state.client_registry.session_for(
+                client_executor if isinstance(client_executor, str) and client_executor else None
+            )
+            if client_executor and tool_client is None:
+                _LOG.info("api.websocket._run_turn: run-on client %r is not connected; "
+                          "falling back to the driving client", client_executor)
             active_file, tagged_files, attachments = _parse_file_context(
                 data.get("file_context")
             )
@@ -1192,6 +1316,20 @@ class WebSocketSession:
                 running = self._turn_for_id(turn_id)
                 if running is not None:
                     running.thread_uuid = thread_uuid
+                # An agent-bound thread (or an agent named on this submit) resolves the agent's
+                # instructions/model/tools/approval, layered between workspace and thread.
+                agent_uuid = thread.agent_uuid or (
+                    data.get("agent_uuid") if isinstance(data.get("agent_uuid"), str) else None)
+                agent_record = await load_agent(session, agent_uuid)
+                agent_run: AgentRun | None = None
+                if agent_record is not None:
+                    agent_run = resolve_agent_run(
+                        agent_record,
+                        workspace_tools_config=workspace.tools_config,
+                        thread_tools_config=thread.tools_config,
+                        workspace_approval_config=workspace.approval_config,
+                        thread_approval_config=thread.approval_config,
+                    )
                 # Echo is a dev-only test model: production never defaults to it or serves it.
                 dev_models = getattr(self.app.state, "dev_models", False) is True
 
@@ -1200,8 +1338,12 @@ class WebSocketSession:
                         return None
                     return candidate if dev_models or candidate.casefold() != "echo" else None
 
+                # Precedence: a per-turn model_id wins, then the thread's, then the agent's,
+                # then the workspace default.
                 selected_model = model_id if isinstance(model_id, str) else (
-                    usable(thread.default_model_id) or usable(workspace.default_model_id)
+                    usable(thread.default_model_id)
+                    or (usable(agent_run.default_model_id) if agent_run is not None else None)
+                    or usable(workspace.default_model_id)
                     or ("echo" if dev_models else None))
                 if selected_model is None:
                     message = "No model is configured. Add a model in Settings, then try again."
@@ -1276,9 +1418,14 @@ class WebSocketSession:
                     attachments,
                 )
                 if tools_enabled:
-                    tools_raw = merge_tool_config(workspace.tools_config, thread.tools_config)
-                    # The thread only changes what it sets; the rest comes from the workspace.
-                    approval = ApprovalConfig.merged(workspace.approval_config, thread.approval_config)
+                    if agent_run is not None:
+                        # Already folded workspace→agent→thread by resolve_agent_run.
+                        tools_raw = agent_run.tools_config
+                        approval = agent_run.approval
+                    else:
+                        tools_raw = merge_tool_config(workspace.tools_config, thread.tools_config)
+                        # The thread only changes what it sets; the rest comes from the workspace.
+                        approval = ApprovalConfig.merged(workspace.approval_config, thread.approval_config)
                     tools = self.app.state.tool_registry.tools_for_config(
                         tools_raw,
                         tool_context,
@@ -1308,10 +1455,27 @@ class WebSocketSession:
                         tools.extend(agent_tools.tools(
                             approval, workspace_uuid=workspace.uuid,
                             reserved={tool.name for tool in tools}))
+                    agent_graph_tools = getattr(self.app.state, "agent_graph_tools", None)
+                    if agent_graph_tools is not None:
+                        # The assistant can read and reshape an agent's workflow; changing it
+                        # forces approval and an unattended run can never do it.
+                        tools.extend(agent_graph_tools.tools(
+                            approval, workspace_uuid=workspace.uuid,
+                            reserved={tool.name for tool in tools}))
+                    agent_message_tools = getattr(self.app.state, "agent_message_tools", None)
+                    if agent_message_tools is not None:
+                        # Agent-to-agent messaging: the caller is this thread's agent (or the user).
+                        tools.extend(agent_message_tools.tools(
+                            approval, workspace_uuid=workspace.uuid,
+                            caller_agent_uuid=agent_run.agent_uuid if agent_run is not None else None,
+                            reserved={tool.name for tool in tools}))
                     try:
+                        # Narrowest scope first: thread, then the agent's own, then workspace.
                         selected_skills = select_skills(
                             await SkillService(session).snapshots(),
-                            thread.skills_config, workspace.skills_config)
+                            thread.skills_config,
+                            agent_run.skills_config if agent_run is not None else None,
+                            workspace.skills_config)
                     except Exception:
                         _LOG.exception("api.websocket._run_turn: skills unavailable this turn")
                         selected_skills = []
@@ -1320,7 +1484,8 @@ class WebSocketSession:
                     if skill_tool is not None:
                         tools.append(skill_tool)
                     tools.extend(self._client_group_tools(
-                        turn_id, tools_raw, approval, {tool.name for tool in tools}))
+                        turn_id, tools_raw, approval, {tool.name for tool in tools},
+                        target=tool_client))
                     # Off removes a tool before the model sees it, and a tool the user set to
                     # Allow or Ask by name follows that, whatever kind of tool it is.
                     tools = approval.apply_to(tools)
@@ -1356,10 +1521,23 @@ class WebSocketSession:
                         streamed.append(delta)
                         await self._send("chat.delta", {"thread_uuid": thread_uuid, "delta": delta}, turn_id)
 
-                async def store_turn_item(role: str, content: str) -> None:
+                async def store_turn_item(
+                    role: str, content: str, telemetry: TurnTelemetry | None = None
+                ) -> None:
                     # Each finished part of the turn (text, tool call) is stored as it ends, so a
                     # cancelled or failed turn keeps what happened and history shows it in order.
-                    item = Message(uuid=str(uuid4()), thread_id=thread.id, role=role, content=content)
+                    # On an agent-bound thread the reply (and its tool calls) is the agent's,
+                    # so tag the author. ``telemetry`` is set only for the final answer, so its
+                    # elapsed/token figures survive a reload and show under every reply, not just
+                    # the one that streamed live.
+                    item = Message(
+                        uuid=str(uuid4()), thread_id=thread.id, role=role, content=content,
+                        author_agent_uuid=agent_run.agent_uuid if agent_run is not None else None,
+                        elapsed_ms=telemetry.elapsed_ms if telemetry else None,
+                        input_tokens=telemetry.input_tokens if telemetry else None,
+                        output_tokens=telemetry.output_tokens if telemetry else None,
+                        total_tokens=telemetry.total_tokens if telemetry else None,
+                    )
                     thread.updated_at = utc_now()
                     session.add(item)
                     await session.commit()
@@ -1393,13 +1571,23 @@ class WebSocketSession:
                     await agent_event(event)
 
                 extra: dict[str, Any] = {}
-                if skills_index != NO_SKILLS_INDEX:
+                agent_instructions = agent_run.instructions if agent_run is not None else None
+                skills_prompt = (
+                    f"Active skills (call read_skill with a name to load one):\n{skills_index}"
+                    if skills_index != NO_SKILLS_INDEX else None)
+                if agent_instructions or skills_prompt:
                     extra["system_prompt"] = "\n\n".join(part for part in (
                         config.system_prompt,
-                        f"Active skills (call read_skill with a name to load one):\n{skills_index}",
+                        agent_instructions,
+                        skills_prompt,
                     ) if part)
                 # Tools that run long on their own (a sub-agent) report their steps through this.
                 sink_token = progress_sink.set(agent_event if graph_engine is None else graph_event)
+                # Keep this agent in the hop chain for the whole turn, so a message_agent call it
+                # makes can't reach back to it (A->B->A) and loop.
+                hop_token = None
+                if agent_run is not None and agent_run.agent_uuid not in agent_hop_chain.get():
+                    hop_token = agent_hop_chain.set((*agent_hop_chain.get(), agent_run.agent_uuid))
                 try:
                     if graph_engine is None:
                         result = await self.app.state.agent_manager.execute(
@@ -1408,14 +1596,27 @@ class WebSocketSession:
                             **extra,
                         )
                     else:
+                        graph_state: dict[str, Any] = {"active_skills": skills_index}
+                        graph_extra: dict[str, Any] = {}
+                        if agent_run is not None:
+                            graph_state["agent_name"] = agent_run.name
+                            graph_state["agent_instructions"] = agent_run.instructions or ""
+                            if agent_run.graph_config:
+                                # The agent's own workflow replaces the default graph; its tool
+                                # nodes run the turn's tools under the same approval rules.
+                                graph_extra["graph"] = compiled_agent_graph(
+                                    agent_run.agent_uuid, agent_run.graph_config)
+                                graph_extra["tool_node_executor"] = self._graph_tool_runner(
+                                    tools, approve, agent_event)
                         result = await graph_engine.run_conscious(
                             config,
                             agent_content,
                             history,
                             tools,
                             approve,
-                            state={"active_skills": skills_index},
+                            state=graph_state,
                             event_sink=graph_event,
+                            **graph_extra,
                         )
                 except BaseException:
                     try:
@@ -1424,8 +1625,22 @@ class WebSocketSession:
                         _LOG.exception("api.websocket._run_turn: could not store the interrupted turn")
                     raise
                 finally:
+                    if hop_token is not None:
+                        agent_hop_chain.reset(hop_token)
                     progress_sink.reset(sink_token)
-                await turn_log.finish(result.text, result.tool_records)
+                # Telemetry is computed before the final answer is stored, so the same
+                # elapsed/token figures are written onto the message row and sent in chat.done.
+                prompt_tokens = int(getattr(result, "prompt_tokens", 0) or 0)
+                completion_tokens = int(getattr(result, "completion_tokens", 0) or 0)
+                elapsed_ms = int((time.perf_counter() - turn_started) * 1000)
+                has_usage = prompt_tokens > 0 or completion_tokens > 0
+                telemetry = TurnTelemetry(
+                    elapsed_ms=elapsed_ms,
+                    input_tokens=prompt_tokens if has_usage else None,
+                    output_tokens=completion_tokens if has_usage else None,
+                    total_tokens=(prompt_tokens + completion_tokens) if has_usage else None,
+                )
+                await turn_log.finish(result.text, result.tool_records, telemetry=telemetry)
             # Whatever streaming did not already deliver (nothing, or the tail) goes out
             # now so clients that accumulate chat.delta always end with the final text.
             already = "".join(streamed)
@@ -1435,11 +1650,9 @@ class WebSocketSession:
                 elif result.text.startswith(already):
                     await self._send("chat.delta", {"thread_uuid": thread_uuid,
                                                     "delta": result.text[len(already):]}, turn_id)
-            prompt_tokens = int(getattr(result, "prompt_tokens", 0) or 0)
-            completion_tokens = int(getattr(result, "completion_tokens", 0) or 0)
             await self._send("chat.done", {
                 "thread_uuid": thread_uuid,
-                "elapsed_ms": int((time.perf_counter() - turn_started) * 1000),
+                "elapsed_ms": elapsed_ms,
                 "usage": {
                     "input_tokens": prompt_tokens,
                     "output_tokens": completion_tokens,
@@ -1470,6 +1683,49 @@ class WebSocketSession:
                     self.pending_client_tools.pop(request_id, None)
                     if not future.done():
                         future.cancel()
+
+    @staticmethod
+    def _graph_tool_runner(
+        tools: Sequence[Any],
+        approve: Callable[[ToolCallPart], Any],
+        emit: Callable[[dict[str, Any]], Any],
+    ) -> Callable[[str, dict[str, Any]], Any]:
+        """Runs a graph ``tool`` node: one of this turn's tools, called directly.
+
+        It follows the same rules as a call the model makes: a tool that needs approval asks
+        through ``approve`` (so an unattended run uses the agent's policy), and the call is
+        reported as a ``tool.call`` so it is stored and shown like any other.
+        """
+        by_name = {tool.name: tool for tool in tools}
+
+        async def run(name: str, arguments: dict[str, Any]) -> str:
+            tool = by_name.get(name)
+            if tool is None:
+                raise RuntimeError(f"The graph calls '{name}', which is not available to this agent.")
+            if getattr(tool, "takes_ctx", False):
+                raise RuntimeError(f"'{name}' needs the model's context and cannot run as a graph step.")
+            call_id = uuid4().hex
+            await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="pending",
+                                       arguments=arguments))
+            try:
+                if getattr(tool, "requires_approval", False):
+                    part = ToolCallPart(tool_name=name, args=arguments, tool_call_id=call_id)
+                    if not await approve(part):
+                        raise RuntimeError(f"The call to '{name}' was not approved.")
+                await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="in_progress",
+                                           arguments=arguments))
+                output = tool.function(**arguments)
+                if inspect.isawaitable(output):
+                    output = await output
+            except Exception as problem:
+                await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="failed",
+                                           arguments=arguments, error=str(problem)))
+                raise
+            await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="completed",
+                                       arguments=arguments, output=output))
+            return output if isinstance(output, str) else json.dumps(output, default=str)
+
+        return run
 
     async def _send_tool_call(self, turn_id: str, thread_uuid: str, event: dict[str, Any]) -> None:
         """Forward ``tool.call`` as ``chat.tool_call`` and ``tool.progress`` as ``chat.tool_progress``."""
@@ -1542,6 +1798,8 @@ class WebSocketSession:
             "role": message.role,
             "content": message.content,
         }
+        if message.author_agent_uuid:
+            data["authorAgentUuid"] = message.author_agent_uuid
         if attachments:
             data["attachments"] = [item.model_dump(mode="json") for item in attachments]
         await self.app.state.event_bus.publish("message.created", data)

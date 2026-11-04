@@ -251,7 +251,14 @@ final class _NodeList extends StatelessWidget {
         for (final DeviceGroup group in buildDeviceTree(
           nodes.where(runtime.isShownDevice).toList(),
         ))
-          _DeviceGroupCard(runtime: runtime, group: group),
+          // Keyed by the device's node id so the card keeps its expander state
+          // across the frequent list rebuilds (presence/clients updates), rather
+          // than being re-created by position and snapping back to expanded.
+          _DeviceGroupCard(
+            key: ValueKey<String>('device-group-${group.root.node.id}'),
+            runtime: runtime,
+            group: group,
+          ),
         if (runtime.executorCandidates.isNotEmpty)
           _ExecutorSection(runtime: runtime),
       ],
@@ -417,18 +424,63 @@ final class _ExecutorSection extends StatelessWidget {
 /// single kit [AppDeviceCard] with the device first and its clients as indented
 /// rows inside it (wherever the group sits in the list).
 final class _DeviceGroupCard extends StatelessWidget {
-  const _DeviceGroupCard({required this.runtime, required this.group});
+  const _DeviceGroupCard({required this.runtime, required this.group, super.key});
   final HiveRuntime runtime;
   final DeviceGroup group;
 
+  /// Rows for clients connected to this engine that are not separate directory
+  /// nodes folded under it: sessions such as the desktop app or a paired browser
+  /// extension. The local engine knows them with their type
+  /// ([HiveRuntime.connectedClients]); another engine only reports their names.
+  List<AppDeviceTile> _connectedClientRows() {
+    final NodeView root = group.root;
+    if (!root.node.isEngine) return const <AppDeviceTile>[];
+    final Set<String> folded = <String>{
+      for (final NodeView child in group.children) child.node.name,
+    };
+    final bool online = root.online || root.isLocal;
+    String subtitle(String? type) => <String>[
+      online ? 'Online' : 'Offline',
+      'Client',
+      if (type != null && type.isNotEmpty) type.replaceAll('_', ' '),
+    ].join(', ');
+    if (root.isLocal && runtime.connectedClients.isNotEmpty) {
+      return <AppDeviceTile>[
+        for (final ConnectedClient client in runtime.connectedClients)
+          if (!folded.contains(client.name))
+            AppDeviceTile(
+              key: ValueKey<String>('connected-client-${client.id}'),
+              title: client.name,
+              subtitle: subtitle(client.type),
+            ),
+      ];
+    }
+    return <AppDeviceTile>[
+      for (final String name in root.clients)
+        if (!folded.contains(name))
+          AppDeviceTile(
+            key: ValueKey<String>('connected-client-$name'),
+            title: name,
+            subtitle: subtitle(null),
+          ),
+    ];
+  }
+
   @override
-  Widget build(BuildContext context) => AppDeviceCard(
-    device: _NodeTile(runtime: runtime, view: group.root).tile(context),
-    clients: <AppDeviceTile>[
-      for (final NodeView child in group.children)
-        _NodeTile(runtime: runtime, view: child).tile(context),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final List<AppDeviceTile> connected = _connectedClientRows();
+    return AppDeviceCard(
+      key: ValueKey<String>('device-card-${group.root.node.id}'),
+      // The "Clients: …" line stays in the header so what is connected reads at
+      // a glance; expanding adds each client's details.
+      device: _NodeTile(runtime: runtime, view: group.root).tile(context),
+      clients: <AppDeviceTile>[
+        for (final NodeView child in group.children)
+          _NodeTile(runtime: runtime, view: child).tile(context),
+        ...connected,
+      ],
+    );
+  }
 }
 
 /// What one device or client shows and can do. The look is the kit's

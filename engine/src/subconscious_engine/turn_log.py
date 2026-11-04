@@ -44,7 +44,21 @@ RECORD_VERSION = 2
 INTERRUPTED = "interrupted"
 INTERRUPTED_ERROR = "The turn ended before this tool finished."
 
-Persist = Callable[[str, str], Awaitable[None]]  # (role, content)
+@dataclass(slots=True, frozen=True)
+class TurnTelemetry:
+    """Per-turn figures stored on the final assistant message: how long the turn took and the
+    token usage the model reported. Passed to [TurnLog.finish]; ``None`` fields are left unset
+    on the row (older rows and non-reporting models keep NULL)."""
+
+    elapsed_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+# (role, content, telemetry). ``telemetry`` is set only for the final assistant answer; every
+# other stored part (earlier text, tool calls) passes ``None``.
+Persist = Callable[[str, str, "TurnTelemetry | None"], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -94,22 +108,28 @@ class TurnLog:
         """Remember the user's decision; it is written with the tool call."""
         self._approvals[call_id] = ("approved" if approved else "denied", _now())
 
-    async def finish(self, final_text: str, legacy_records: Sequence[dict[str, Any]] = ()) -> None:
+    async def finish(
+        self,
+        final_text: str,
+        legacy_records: Sequence[dict[str, Any]] = (),
+        *,
+        telemetry: TurnTelemetry | None = None,
+    ) -> None:
         """Close the turn: store any open calls, then the final answer.
 
         ``legacy_records`` are the agent's own summary of its tool calls. They are stored only
         when no ``tool.call`` event was seen (a graph node that does not stream), so such a turn
-        still leaves a trace.
+        still leaves a trace. ``telemetry`` is written onto the final answer only.
         """
         if not self._calls:
             for record in legacy_records:
-                await self._persist("tool", json.dumps(record, default=str, separators=(",", ":")))
+                await self._persist("tool", json.dumps(record, default=str, separators=(",", ":")), None)
         await self._store_open_calls()
         tail = "".join(self._text)
         self._text.clear()
         # The final answer is authoritative; the streamed tail is the fallback.
         answer = final_text if final_text.strip() else tail
-        await self._store_text(answer, skip_repeat=True)
+        await self._store_text(answer, skip_repeat=True, telemetry=telemetry)
 
     async def interrupt(self) -> None:
         """The turn was cancelled or failed: keep what was said and done so far."""
@@ -154,13 +174,15 @@ class TurnLog:
         self._text.clear()
         await self._store_text(text)
 
-    async def _store_text(self, text: str, *, skip_repeat: bool = False) -> None:
+    async def _store_text(
+        self, text: str, *, skip_repeat: bool = False, telemetry: TurnTelemetry | None = None
+    ) -> None:
         # ``skip_repeat`` guards the final answer against repeating text already stored this turn
         # (a model that ended with empty output falls back to its earlier text).
         if not text.strip() or (skip_repeat and text.strip() in self._stored_texts):
             return
         self._stored_texts.add(text.strip())
-        await self._persist("assistant", text)
+        await self._persist("assistant", text, telemetry)
 
     async def _store_open_calls(self) -> None:
         for call in self._calls.values():
@@ -197,4 +219,4 @@ class TurnLog:
             record["error"] = "The tool call failed."
         if call.steps:
             record["steps"] = list(call.steps.values())
-        await self._persist("tool", json.dumps(record, default=str, separators=(",", ":")))
+        await self._persist("tool", json.dumps(record, default=str, separators=(",", ":")), None)

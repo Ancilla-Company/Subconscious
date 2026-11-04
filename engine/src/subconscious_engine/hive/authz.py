@@ -17,13 +17,20 @@ def _rule(method: str, pattern: str) -> tuple[str, re.Pattern[str]]:
 
 
 # Routes both roles may call. Everything else (account, settings,
-# model-configurations, tool-registry, rag, workspace files, workspace writes,
-# the SSE stream and the hive management routes) is denied.
+# model-configurations, tool-registry, rag, workspace writes, workspace file
+# create/edit/move/copy/delete, the SSE stream and the hive management routes)
+# is denied. Workspace files are readable (browse, search, open, preview) so a
+# remote client such as the browser extension can show the file tree.
 _COMMON_HTTP_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     _rule("GET", r"/api/v1/health"),
     _rule("GET", r"/api/v1/workspaces"),
     _rule("GET", rf"/api/v1/workspaces/{_UUID}"),
     _rule("GET", rf"/api/v1/workspaces/{_UUID}/threads"),
+    _rule("GET", rf"/api/v1/workspaces/{_UUID}/files"),
+    _rule("GET", rf"/api/v1/workspaces/{_UUID}/files/search"),
+    _rule("GET", rf"/api/v1/workspaces/{_UUID}/files/content"),
+    _rule("GET", rf"/api/v1/workspaces/{_UUID}/files/version"),
+    _rule("GET", rf"/api/v1/workspaces/{_UUID}/files/preview"),
     _rule("POST", r"/api/v1/threads"),
     _rule("GET", rf"/api/v1/threads/{_UUID}"),
     _rule("GET", rf"/api/v1/threads/{_UUID}/messages"),

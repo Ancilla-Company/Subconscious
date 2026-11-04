@@ -153,7 +153,10 @@ final class EngineRepository {
     String? workspaceUuid,
     String? modelId,
     ChatFileContext? fileContext,
+    List<String>? mentionedAgents,
     void Function(ChatActivity activity)? onActivity,
+    void Function(Map<String, dynamic> data)? onDone,
+    String? clientExecutor,
   }) async* {
     final String turnId = socket.sendChat(
       content: content,
@@ -161,6 +164,8 @@ final class EngineRepository {
       workspaceUuid: workspaceUuid,
       modelId: modelId,
       fileContext: fileContext,
+      mentionedAgents: mentionedAgents,
+      clientExecutor: clientExecutor,
     );
     const Set<String> turnFrameTypes = <String>{
       'chat.delta',
@@ -191,6 +196,7 @@ final class EngineRepository {
             if (activity != null) onActivity?.call(activity);
           case 'chat.done':
             receivedTerminalFrame = true;
+            onDone?.call(data);
             return;
           case 'chat.cancelled':
             receivedTerminalFrame = true;

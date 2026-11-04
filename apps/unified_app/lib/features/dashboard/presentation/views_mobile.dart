@@ -131,6 +131,7 @@ final class MobileDashboardView extends StatelessWidget {
                       : controller.error ??
                             'Select a workspace to start chatting.'),
         greetingName: accountController.greetingName,
+        agents: controller.agents,
         minTouchTarget: target,
         onOpenDevices: controller.openAccountShortcut,
         workspace: controller.threadsWorkspace,
@@ -145,6 +146,9 @@ final class MobileDashboardView extends StatelessWidget {
         onMaterializeThreadDraft: controller.materializeThreadDraft,
         onUpdateThreadDraft: controller.updateThreadDraft,
         onRefreshActiveFile: controller.refreshOpenFile,
+        siteAccessOrigin: controller.pendingSiteAccessOrigin,
+        onAllowSiteAccess: () => unawaited(controller.allowSiteAccess()),
+        onDeclineSiteAccess: controller.declineSiteAccess,
         toolApproval: controller.pendingToolApproval,
         onToolApproval: (bool approved) =>
             unawaited(controller.respondToToolApproval(approved)),
@@ -222,7 +226,9 @@ final class _MobileFlyout extends StatelessWidget {
       selectedIcon: selectedIcon,
       label: label,
       height: target,
-      selected: controller.selectedSection == section,
+      // The chat page keeps Threads lit: it is only reached by opening a
+      // thread from the Threads list, so the menu never goes blank.
+      selected: controller.flyoutSection == section,
       onPressed: () {
         _selectSection(section);
         // The chat page has no list to pick from: show it.
@@ -311,7 +317,11 @@ final class _MobileFlyout extends StatelessWidget {
           ),
           divider,
           Expanded(
-            child: controller.selectedSection == DashboardSection.threads
+            // Threads (and the chat page it leads to) show the thread list;
+            // every other section shows its context panel. Using flyoutSection
+            // keeps the list in view when the flyout is reopened on the chat
+            // page, matching the lit Threads item.
+            child: controller.flyoutSection == DashboardSection.threads
                 ? ThreadsList(
                     controller: controller,
                     minTouchTarget: target,

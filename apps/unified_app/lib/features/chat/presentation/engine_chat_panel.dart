@@ -62,6 +62,9 @@ final class EngineChatPanel extends StatefulWidget {
     this.toolApproval,
     this.onToolApproval,
     this.onToolApprovalAlways,
+    this.siteAccessOrigin,
+    this.onAllowSiteAccess,
+    this.onDeclineSiteAccess,
     this.oauth,
     this.onOAuthOpen,
     this.onOAuthPaste,
@@ -71,6 +74,7 @@ final class EngineChatPanel extends StatefulWidget {
     this.draftToolsConfig,
     this.executors,
     this.greetingName,
+    this.agents = const <AgentInfo>[],
     this.threadsListBuilder,
     this.threadsListVisible = false,
     this.onToggleThreadsList,
@@ -89,6 +93,11 @@ final class EngineChatPanel extends StatefulWidget {
 
   /// Who the empty thread greets by name; null shows a plain prompt.
   final String? greetingName;
+
+  /// The agents available to this chat, for `@mention` suggestions in the
+  /// composer and for resolving a message's author chip to a name. Empty
+  /// disables both (no suggestions, author chips fall back to the uuid).
+  final List<AgentInfo> agents;
 
   /// Where tasks can run. When null (no hive) the picker is not shown.
   final ExecutorDirectory? executors;
@@ -120,6 +129,13 @@ final class EngineChatPanel extends StatefulWidget {
   /// The card offers it only when the engine says it can remember the choice.
   final VoidCallback? onToolApprovalAlways;
 
+  /// A site the browser extension needs the user to allow before a browser
+  /// tool can act on it. The browser only grants access from a click, so the
+  /// panel asks here instead of the tool failing.
+  final String? siteAccessOrigin;
+  final VoidCallback? onAllowSiteAccess;
+  final VoidCallback? onDeclineSiteAccess;
+
   /// A tool sign-in waiting on the user, shown above any approval card.
   final OAuthAuthorization? oauth;
   final VoidCallback? onOAuthOpen;
@@ -146,6 +162,12 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
   _TagQuery? _tagQuery;
   Timer? _tagSearchDebounce;
   int _tagSearchVersion = 0;
+
+  /// Open `@mention` query and the agents matching it, mirroring the `#file`
+  /// tag state above. Filtered from [EngineChatPanel.agents] with no network
+  /// call, so there is no debounce.
+  _TagQuery? _mentionQuery;
+  List<AgentInfo> _agentSuggestions = const <AgentInfo>[];
   String? _workspaceDefaultModelId;
   bool _isStarting = false;
   bool _isUpdatingModel = false;
@@ -200,18 +222,37 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     unawaited(() async {
       final String? stored = await directory.loadSelection(thread);
       if (stored != null && identical(provider, widget.provider)) {
-        provider.selectExecutor(stored);
+        _applyStoredExecutor(provider, stored);
       }
     }());
   }
 
-  void _selectExecutor(String? nodeId) {
+  /// A stored selection is a client ("client:<id>") or an engine node id.
+  void _applyStoredExecutor(EngineLlmProvider provider, String stored) {
+    if (stored.startsWith('client:')) {
+      provider.selectClientExecutor(stored.substring('client:'.length));
+    } else {
+      provider.selectExecutor(stored);
+    }
+  }
+
+  void _selectExecutor(ExecutorOption? option) {
     final ExecutorDirectory? directory = widget.executors;
     final EngineLlmProvider provider = widget.provider;
-    provider.selectExecutor(nodeId);
+    if (option == null || option.isHome) {
+      provider.selectExecutor(null);
+      provider.selectClientExecutor(null);
+    } else if (option.isClient) {
+      provider.selectClientExecutor(option.clientId);
+    } else {
+      provider.selectExecutor(option.nodeId);
+    }
     final String? thread = provider.threadUuid;
     if (directory != null && thread != null) {
-      unawaited(directory.saveSelection(thread, nodeId));
+      unawaited(directory.saveSelection(
+        thread,
+        option == null || option.isHome ? null : option.selectionKey,
+      ));
     }
   }
 
@@ -224,6 +265,8 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       _clearComposerContext();
       _tagQuery = null;
       _fileSuggestions = const <WorkspaceFileMatch>[];
+      _mentionQuery = null;
+      _agentSuggestions = const <AgentInfo>[];
       _discardUploads(_attachments);
       _attachments = const <ChatAttachment>[];
     }
@@ -404,6 +447,23 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         : const <ChatFileReference>[];
   }
 
+  /// The agent uuids `@mentioned` in the composer right now.
+  List<String> get _activeComposerMentions {
+    final TextEditingController controller = _composer;
+    return controller is _ComposerTextController
+        ? controller.activeMentions
+        : const <String>[];
+  }
+
+  /// The display name of the agent with [uuid]; null when it is not among the
+  /// known [EngineChatPanel.agents] (not synced yet).
+  String? _agentNameOf(String uuid) {
+    for (final AgentInfo agent in widget.agents) {
+      if (agent.uuid == uuid) return agent.name;
+    }
+    return null;
+  }
+
   void _clearComposerContext() {
     final TextEditingController controller = _composer;
     if (controller is _ComposerTextController) {
@@ -426,7 +486,21 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     );
   }
 
+  void _insertComposerAgentMention(AgentInfo agent, _TagQuery query) {
+    final TextEditingController controller = _composer;
+    if (controller is _ComposerTextController) {
+      controller.insertAgentMention(agent, query);
+      return;
+    }
+    final String token = '@${agent.name} ';
+    controller.value = TextEditingValue(
+      text: controller.text.replaceRange(query.start, query.end, token),
+      selection: TextSelection.collapsed(offset: query.start + token.length),
+    );
+  }
+
   void _onComposerChanged() {
+    _updateMentionSuggestions();
     final _TagQuery? query = _ComposerTextController.currentTagQuery(
       _composer.value,
     );
@@ -445,6 +519,43 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       const Duration(milliseconds: 160),
       () => unawaited(_searchFiles(query)),
     );
+  }
+
+  /// Filters the known agents by the open `@mention` query (case-insensitive
+  /// name prefix). No network call: agents come from the panel's list.
+  void _updateMentionSuggestions() {
+    final _TagQuery? query = _ComposerTextController.currentMentionQuery(
+      _composer.value,
+    );
+    if (query == null || widget.agents.isEmpty) {
+      if (_mentionQuery != null || _agentSuggestions.isNotEmpty) {
+        setState(() {
+          _mentionQuery = null;
+          _agentSuggestions = const <AgentInfo>[];
+        });
+      }
+      return;
+    }
+    final String needle = query.query.toLowerCase();
+    final List<AgentInfo> matches = <AgentInfo>[
+      for (final AgentInfo agent in widget.agents)
+        if (agent.name.toLowerCase().startsWith(needle)) agent,
+    ];
+    setState(() {
+      _mentionQuery = query;
+      _agentSuggestions = matches;
+    });
+  }
+
+  void _selectMentionedAgent(AgentInfo agent) {
+    final _TagQuery? query = _mentionQuery;
+    if (query == null) return;
+    _insertComposerAgentMention(agent, query);
+    setState(() {
+      _mentionQuery = null;
+      _agentSuggestions = const <AgentInfo>[];
+    });
+    _composerFocusNode.requestFocus();
   }
 
   Future<void> _searchFiles(_TagQuery query) async {
@@ -661,12 +772,15 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
           setState(() {
             _fileSuggestions = const <WorkspaceFileMatch>[];
             _tagQuery = null;
+            _agentSuggestions = const <AgentInfo>[];
+            _mentionQuery = null;
           });
         }
         _scheduleScrollToBottom();
       }
       return;
     }
+    final List<String> mentionedAgents = _activeComposerMentions;
     final ChatFileContext fileContext = ChatFileContext(
       activeFile: widget.activeFile,
       taggedFiles: _activeComposerReferences,
@@ -681,14 +795,24 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         if (materialize == null) {
           throw StateError('The draft thread cannot be created.');
         }
-        final String? chosenExecutor = widget.provider.executorNodeId;
+        final String? chosenEngine = widget.provider.executorNodeId;
+        final String? chosenClient = widget.provider.clientExecutorId;
         provider = await materialize(content);
-        // The draft's choice follows the new thread and is stored for it.
-        if (chosenExecutor != null && !identical(provider, widget.provider)) {
-          provider.selectExecutor(chosenExecutor);
+        // The draft's choice (engine node or connected client) follows the new
+        // thread and is stored for it.
+        if ((chosenEngine != null || chosenClient != null) &&
+            !identical(provider, widget.provider)) {
+          if (chosenClient != null) {
+            provider.selectClientExecutor(chosenClient);
+          } else {
+            provider.selectExecutor(chosenEngine);
+          }
           final String? created = provider.threadUuid;
           if (created != null) {
-            unawaited(widget.executors?.saveSelection(created, chosenExecutor));
+            unawaited(widget.executors?.saveSelection(
+              created,
+              chosenClient != null ? 'client:$chosenClient' : chosenEngine,
+            ));
           }
         }
         if (widget.executors case final ExecutorDirectory directory) {
@@ -701,11 +825,14 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
           _attachments = const <ChatAttachment>[];
           _fileSuggestions = const <WorkspaceFileMatch>[];
           _tagQuery = null;
+          _agentSuggestions = const <AgentInfo>[];
+          _mentionQuery = null;
         });
       }
       final Future<void> turn = provider.runTurn(
         content,
         fileContext: fileContext,
+        mentionedAgents: mentionedAgents.isEmpty ? null : mentionedAgents,
       );
       if (mounted) setState(() => _isStarting = false);
       final Future<void> Function()? refreshActiveFile =
@@ -904,6 +1031,12 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                                 timestamp: widget.provider.timestampFor(
                                   message,
                                 ),
+                                authorAgentName:
+                                    message.authorAgentUuid == null
+                                    ? null
+                                    : _agentNameOf(message.authorAgentUuid!),
+                                hasAuthorAgent:
+                                    message.authorAgentUuid != null,
                                 minTouchTarget: widget.minTouchTarget,
                                 onSpeak:
                                     _voice.canSpeak &&
@@ -933,6 +1066,31 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                       onPaste: widget.onOAuthPaste,
                       onCancel: widget.onOAuthCancel,
                       error: widget.oauthError,
+                    ),
+                  ),
+              if (!overlay)
+                if (widget.siteAccessOrigin case final String origin)
+                  gutter(
+                    AppBanner(
+                      key: const ValueKey<String>('site-access-banner'),
+                      tone: AppBannerTone.warning,
+                      title: 'Allow access to this site?',
+                      message:
+                          'The agent needs the browser to let this extension '
+                          'use $origin. The browser only grants that from a '
+                          'click.',
+                      actions: <Widget>[
+                        TextButton(
+                          key: const ValueKey<String>('site-access-decline'),
+                          onPressed: widget.onDeclineSiteAccess,
+                          child: const Text('Not now'),
+                        ),
+                        FilledButton(
+                          key: const ValueKey<String>('site-access-allow'),
+                          onPressed: widget.onAllowSiteAccess,
+                          child: const Text('Allow'),
+                        ),
+                      ],
                     ),
                   ),
               if (!overlay)
@@ -975,6 +1133,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                     workspaceDefaultModelId: _workspaceDefaultModelId,
                     activeFile: widget.activeFile,
                     fileSuggestions: _fileSuggestions,
+                    agentSuggestions: _agentSuggestions,
                     attachments: _attachments,
                     maxAttachments: _limits.maxAttachments,
                     isAttaching: _isAttaching,
@@ -982,6 +1141,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                     isModelUpdating: _isUpdatingModel,
                     enabled: widget.isComposerEnabled,
                     onFileSelected: _selectTaggedFile,
+                    onAgentSelected: _selectMentionedAgent,
                     onAddAttachment: () => unawaited(_pickAttachments()),
                     onRemoveAttachment: _removeAttachment,
                     executorPicker: widget.executors == null
@@ -1145,11 +1305,19 @@ final class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
     this.timestamp,
+    this.authorAgentName,
+    this.hasAuthorAgent = false,
     this.onSpeak,
     this.isSpeaking = false,
     this.streaming = false,
     this.minTouchTarget,
   });
+
+  /// Whether this message was authored by an agent (so it shows an author
+  /// chip). [authorAgentName] is the resolved name, or null when the agent is
+  /// not known to this device, in which case the chip reads "Unknown agent".
+  final bool hasAuthorAgent;
+  final String? authorAgentName;
 
   /// True while the reply is still arriving; its open markdown is closed for
   /// display so it is formatted as it streams.
@@ -1217,6 +1385,16 @@ final class _MessageBubble extends StatelessWidget {
                   color: metadataForeground,
                 ),
               ),
+            if (hasAuthorAgent)
+              Padding(
+                padding: EdgeInsets.only(left: timestamp != null ? 8 : 0),
+                child: AppBadge(
+                  authorAgentName ?? 'Unknown agent',
+                  tone: AppBadgeTone.accent,
+                  icon: FluentIcons.bot_16_regular,
+                  maxWidth: 160,
+                ),
+              ),
             if (isAssistant && message.ranOn != null)
               NodeBadge(name: message.ranOn!),
             if (isAssistant && message.elapsed != null)
@@ -1233,7 +1411,7 @@ final class _MessageBubble extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(left: 10),
                 child: Text(
-                  '${message.tokensEstimated ? '~' : ''}${message.tokens} tokens',
+                  '${message.tokens} tokens',
                   style: textTheme.labelSmall?.copyWith(
                     color: metadataForeground,
                   ),
@@ -1595,6 +1773,7 @@ final class _Composer extends StatelessWidget {
     required this.workspaceDefaultModelId,
     required this.activeFile,
     required this.fileSuggestions,
+    required this.agentSuggestions,
     required this.attachments,
     this.maxAttachments = 5,
     this.isAttaching = false,
@@ -1602,6 +1781,7 @@ final class _Composer extends StatelessWidget {
     required this.isModelUpdating,
     required this.enabled,
     required this.onFileSelected,
+    required this.onAgentSelected,
     required this.onAddAttachment,
     required this.onRemoveAttachment,
     required this.onModelSelected,
@@ -1626,11 +1806,13 @@ final class _Composer extends StatelessWidget {
   final String? workspaceDefaultModelId;
   final ChatFileReference? activeFile;
   final List<WorkspaceFileMatch> fileSuggestions;
+  final List<AgentInfo> agentSuggestions;
   final List<ChatAttachment> attachments;
   final bool isSending;
   final bool isModelUpdating;
   final bool enabled;
   final ValueChanged<WorkspaceFileMatch> onFileSelected;
+  final ValueChanged<AgentInfo> onAgentSelected;
   final int maxAttachments;
   final bool isAttaching;
   final VoidCallback onAddAttachment;
@@ -1641,6 +1823,57 @@ final class _Composer extends StatelessWidget {
   final VoiceController voice;
   final VoidCallback onToggleDictation;
   final VoidCallback onToggleRealtime;
+
+  /// Keyboard handling for the composer field:
+  ///   - Enter               → send (when enabled and not mid file-tag pick)
+  ///   - Shift+Enter / Ctrl+Enter → insert a newline
+  /// Everything else falls through to the text field.
+  KeyEventResult _onComposerKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    final HardwareKeyboard keyboard = HardwareKeyboard.instance;
+    final bool wantsNewline =
+        keyboard.isShiftPressed || keyboard.isControlPressed;
+    if (wantsNewline) {
+      _insertNewline();
+      return KeyEventResult.handled;
+    }
+    // While a suggestion list (file tags or agent mentions) is open, let Enter
+    // reach the field so it does not send a half-typed token out from under
+    // the user.
+    if (fileSuggestions.isNotEmpty || agentSuggestions.isNotEmpty) {
+      return KeyEventResult.ignored;
+    }
+    if (!enabled) return KeyEventResult.handled;
+    onSend();
+    return KeyEventResult.handled;
+  }
+
+  void _insertNewline() {
+    final TextEditingValue value = controller.value;
+    final TextSelection selection = value.selection;
+    // No valid caret yet (field never focused): append to the end.
+    if (!selection.isValid) {
+      final String text = '${value.text}\n';
+      controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      return;
+    }
+    final String text =
+        '${selection.textBefore(value.text)}\n${selection.textAfter(value.text)}';
+    final int caret = selection.start + 1;
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: caret),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1680,62 +1913,26 @@ final class _Composer extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (fileSuggestions.isNotEmpty)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 168),
-              child: Material(
-                color: colors.surfaceContainerLow,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(AppRadii.value),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: fileSuggestions.length,
-                  itemBuilder: (BuildContext context, int index) {
-                    final WorkspaceFileMatch file = fileSuggestions[index];
-                    final String path = file.relativePath.replaceAll('\\', '/');
-                    final int slash = path.lastIndexOf('/');
-                    final String name = path.substring(slash + 1);
-                    final TextStyle? base = Theme.of(context)
-                        .textTheme
-                        .bodyMedium;
-                    return InkWell(
-                      onTap: () => onFileSelected(file),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            const Icon(
-                              FluentIcons.document_20_regular,
-                              size: 17,
-                            ),
-                            const SizedBox(width: 10),
-                            Text(name, style: base),
-                            if (slash > 0) ...<Widget>[
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  path.substring(0, slash),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textDirection: TextDirection.rtl,
-                                  style: base?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
+          if (agentSuggestions.isNotEmpty)
+            AppSuggestionList(
+              items: <AppSuggestion>[
+                for (final AgentInfo agent in agentSuggestions)
+                  AppSuggestion(
+                    icon: FluentIcons.bot_20_regular,
+                    title: agent.name,
+                    subtitle: agent.description,
+                  ),
+              ],
+              onSelected: (int index) =>
+                  onAgentSelected(agentSuggestions[index]),
+            )
+          else if (fileSuggestions.isNotEmpty)
+            AppSuggestionList(
+              items: <AppSuggestion>[
+                for (final WorkspaceFileMatch file in fileSuggestions)
+                  _fileSuggestion(file),
+              ],
+              onSelected: (int index) => onFileSelected(fileSuggestions[index]),
             ),
           if (activeFile != null || attachments.isNotEmpty)
             Padding(
@@ -1770,22 +1967,31 @@ final class _Composer extends StatelessWidget {
                 ],
               ),
             ),
-          TextField(
-            controller: controller,
-            focusNode: focusNode,
-            enabled: enabled,
-            minLines: 3,
-            maxLines: 6,
-            keyboardType: TextInputType.multiline,
-            decoration: InputDecoration(
-              hintText: enabled ? 'Ask anything…' : 'Engine unavailable',
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              hintStyle: TextStyle(
-                color: colors.onSurfaceVariant.withValues(alpha: 0.33),
+          Focus(
+            // Enter sends; Shift+Enter and Ctrl+Enter add a newline instead.
+            // The Focus sits inside the TextField's own focus scope so it sees
+            // the key before EditableText turns a bare Enter into a newline.
+            onKeyEvent: _onComposerKey,
+            child: TextField(
+              controller: controller,
+              focusNode: focusNode,
+              enabled: enabled,
+              minLines: 3,
+              maxLines: 6,
+              keyboardType: TextInputType.multiline,
+              // Enter is handled above; this stops the platform IME from also
+              // inserting a line break on mobile soft keyboards.
+              textInputAction: TextInputAction.newline,
+              decoration: InputDecoration(
+                hintText: enabled ? 'Ask anything…' : 'Engine unavailable',
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                hintStyle: TextStyle(
+                  color: colors.onSurfaceVariant.withValues(alpha: 0.33),
+                ),
+                contentPadding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
               ),
-              contentPadding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
             ),
           ),
           Padding(
@@ -2010,6 +2216,10 @@ final class _ComposerTextController extends TextEditingController {
   final Map<String, ChatFileReference> _referencesByToken =
       <String, ChatFileReference>{};
 
+  /// `@name` token → the agent uuid it stands for, mirroring
+  /// [_referencesByToken] for `#file` tags.
+  final Map<String, String> _mentionsByToken = <String, String>{};
+
   List<ChatFileReference> get activeReferences {
     final Set<String> seen = <String>{};
     return <ChatFileReference>[
@@ -2018,6 +2228,15 @@ final class _ComposerTextController extends TextEditingController {
         if (text.contains(entry.key) &&
             seen.add('${entry.value.rootIndex}:${entry.value.path}'))
           entry.value,
+    ];
+  }
+
+  /// The agent uuids whose `@name` tokens are still in the text, each once.
+  List<String> get activeMentions {
+    final Set<String> seen = <String>{};
+    return <String>[
+      for (final MapEntry<String, String> entry in _mentionsByToken.entries)
+        if (text.contains(entry.key) && seen.add(entry.value)) entry.value,
     ];
   }
 
@@ -2043,23 +2262,51 @@ final class _ComposerTextController extends TextEditingController {
     );
   }
 
+  void insertAgentMention(AgentInfo agent, _TagQuery query) {
+    String token = '@${agent.name}';
+    final String? collision = _mentionsByToken[token];
+    // Two different agents with the same name: keep them apart with a suffix,
+    // like the file-tag path does for colliding paths.
+    if (collision != null && collision != agent.uuid) {
+      token = '@${agent.name} [${agent.uuid.substring(0, 6)}]';
+    }
+    _mentionsByToken[token] = agent.uuid;
+    final String next = text.replaceRange(query.start, query.end, '$token ');
+    value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(
+        offset: query.start + token.length + 1,
+      ),
+    );
+  }
+
   void clearContext() {
     _referencesByToken.clear();
+    _mentionsByToken.clear();
     clear();
   }
 
-  static _TagQuery? currentTagQuery(TextEditingValue value) {
+  static _TagQuery? currentTagQuery(TextEditingValue value) =>
+      _currentQuery(value, '#');
+
+  /// The open `@mention` query at the caret, with the same rules as
+  /// [currentTagQuery] but keyed on `@`.
+  static _TagQuery? currentMentionQuery(TextEditingValue value) =>
+      _currentQuery(value, '@');
+
+  static _TagQuery? _currentQuery(TextEditingValue value, String trigger) {
     final TextSelection selection = value.selection;
     if (!selection.isValid || !selection.isCollapsed) return null;
     final int cursor = selection.extentOffset;
     if (cursor < 0 || cursor > value.text.length) return null;
     final String prefix = value.text.substring(0, cursor);
-    final int hash = prefix.lastIndexOf('#');
-    if (hash < 0) return null;
-    if (hash > 0 && !RegExp(r'\s').hasMatch(prefix[hash - 1])) return null;
-    final String query = prefix.substring(hash + 1);
-    if (RegExp(r'[\s#]').hasMatch(query)) return null;
-    return _TagQuery(query, hash, cursor);
+    final int start = prefix.lastIndexOf(trigger);
+    if (start < 0) return null;
+    if (start > 0 && !RegExp(r'\s').hasMatch(prefix[start - 1])) return null;
+    final String query = prefix.substring(start + 1);
+    // A space or a second trigger char ends the query.
+    if (RegExp('[\\s$trigger]').hasMatch(query)) return null;
+    return _TagQuery(query, start, cursor);
   }
 
   @override
@@ -2068,18 +2315,25 @@ final class _ComposerTextController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    final List<String> tokens =
-        _referencesByToken.keys.where(text.contains).toList(growable: false)
-          ..sort(
-            (String left, String right) => right.length.compareTo(left.length),
-          );
+    // A `#file` tag is false, an `@agent` mention is true: they highlight in
+    // different colours so the two kinds of token are told apart.
+    final Map<String, bool> tokens = <String, bool>{
+      for (final String token in _referencesByToken.keys)
+        if (text.contains(token)) token: false,
+      for (final String token in _mentionsByToken.keys)
+        if (text.contains(token)) token: true,
+    };
     if (tokens.isEmpty) return TextSpan(style: style, text: text);
+    // Longest first, so a token that contains another wins the match.
+    final List<String> ordered = tokens.keys.toList(growable: false)
+      ..sort((String left, String right) => right.length.compareTo(left.length));
+    final ColorScheme colors = Theme.of(context).colorScheme;
     final List<InlineSpan> spans = <InlineSpan>[];
     int cursor = 0;
     while (cursor < text.length) {
       String? nearestToken;
       int nearestIndex = text.length;
-      for (final String token in tokens) {
+      for (final String token in ordered) {
         final int index = text.indexOf(token, cursor);
         if (index >= 0 && index < nearestIndex) {
           nearestIndex = index;
@@ -2093,12 +2347,17 @@ final class _ComposerTextController extends TextEditingController {
       if (nearestIndex > cursor) {
         spans.add(TextSpan(text: text.substring(cursor, nearestIndex)));
       }
+      final bool isMention = tokens[nearestToken]!;
       spans.add(
         TextSpan(
           text: nearestToken,
           style: style?.copyWith(
-            color: Theme.of(context).colorScheme.onSecondaryContainer,
-            backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
+            color: isMention
+                ? colors.onTertiaryContainer
+                : colors.onSecondaryContainer,
+            backgroundColor: isMention
+                ? colors.tertiaryContainer
+                : colors.secondaryContainer,
             fontWeight: FontWeight.w600,
           ),
         ),
@@ -2257,6 +2516,20 @@ String _formatElapsed(Duration d) {
 }
 
 /// Renders #path references as rounded pills like attachment chips.
+/// Maps a workspace file match to a composer suggestion row: its file name as
+/// the title and its folder, right-to-left so the tail stays visible, as the
+/// faint subtitle.
+AppSuggestion _fileSuggestion(WorkspaceFileMatch file) {
+  final String path = file.relativePath.replaceAll('\\', '/');
+  final int slash = path.lastIndexOf('/');
+  return AppSuggestion(
+    icon: FluentIcons.document_20_regular,
+    title: path.substring(slash + 1),
+    subtitle: slash > 0 ? path.substring(0, slash) : null,
+    subtitleRtl: true,
+  );
+}
+
 TextSpan _withReferencePills(
   BuildContext context,
   String text,

@@ -64,6 +64,12 @@ _PROVIDERS: dict[str, ProviderSpec] = {
     "lmstudio": _openai_host("http://localhost:1234/v1", key=False),
     "vllm": _openai_host(key=False),
     "litellm": _openai_host(),
+    # Local OpenAI-compatible speech servers expose /audio/transcriptions and /audio/speech,
+    # so AudioServices talks to them unchanged; only the base URL differs from the cloud.
+    "faster-whisper-server": _openai_host("http://localhost:8000/v1", key=False),
+    "faster-whisper": _openai_host("http://localhost:8000/v1", key=False),
+    "speaches": _openai_host("http://localhost:8000/v1", key=False),
+    "localai": _openai_host("http://localhost:8080/v1", key=False),
     "local": _openai_host(key=False),
     "custom": _openai_host(),
     "openai-compatible": _openai_host(),
@@ -120,6 +126,14 @@ BUILTIN_PROVIDERS: tuple[BuiltinProvider, ...] = (
     BuiltinProvider("ollama", "Ollama"),
     BuiltinProvider("lmstudio", "LM Studio", ("lm-studio",)),
     BuiltinProvider("vllm", "vLLM"),
+    # Local speech-to-text / text-to-speech over the OpenAI audio protocol. "Speaches" is the
+    # current name of the project formerly published as faster-whisper-server.
+    BuiltinProvider(
+        "speaches",
+        "Speaches",
+        ("faster-whisper", "faster-whisper-server"),
+    ),
+    BuiltinProvider("localai", "LocalAI"),
 )
 CUSTOM_DISPLAY_NAME = "Custom"
 

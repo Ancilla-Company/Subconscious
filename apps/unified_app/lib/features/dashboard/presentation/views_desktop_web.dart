@@ -290,6 +290,7 @@ final class _DesktopWebDashboardViewState
                 key: ValueKey<int>(widget.controller.chatSessionVersion),
                 provider: provider ?? widget.controller.fallbackChatProvider,
                 greetingName: widget.accountController.greetingName,
+                agents: widget.controller.agents,
                 // Read from the display, not the platform or window width.
                 minTouchTarget: AppDensity.minTouchTarget(context),
                 isComposerEnabled:
@@ -315,6 +316,10 @@ final class _DesktopWebDashboardViewState
                     widget.controller.materializeThreadDraft,
                 onUpdateThreadDraft: widget.controller.updateThreadDraft,
                 onRefreshActiveFile: widget.controller.refreshOpenFile,
+                siteAccessOrigin: widget.controller.pendingSiteAccessOrigin,
+                onAllowSiteAccess: () =>
+                    unawaited(widget.controller.allowSiteAccess()),
+                onDeclineSiteAccess: widget.controller.declineSiteAccess,
                 toolApproval: widget.controller.pendingToolApproval,
                 onToolApproval: (bool approved) => unawaited(
                   widget.controller.respondToToolApproval(approved),

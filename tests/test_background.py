@@ -51,6 +51,8 @@ class FakeIcon:
         self.detached = False
         self.stop_calls = 0
         self.update_menu_calls = 0
+        self.notifications = []
+        self.removed_notifications = 0
         self.instances.append(self)
 
     def run_detached(self):
@@ -58,6 +60,12 @@ class FakeIcon:
 
     def update_menu(self):
         self.update_menu_calls += 1
+
+    def notify(self, message, title=None):
+        self.notifications.append((message, title))
+
+    def remove_notification(self):
+        self.removed_notifications += 1
 
     def stop(self):
         self.stop_calls += 1
@@ -224,6 +232,38 @@ def test_stop_is_idempotent_after_normal_start():
     indicator.stop()
     indicator.stop()
     assert icon.stop_calls == 1
+
+
+def test_notify_shows_a_balloon_through_the_icon():
+    FakeIcon.instances.clear()
+    indicator = SystemTrayStatusIndicator("http://127.0.0.1:1/api/v1/")
+    # Before start there is no icon, so notify is a safe no-op.
+    indicator.notify("ignored")
+    with patch.dict("sys.modules", {"pystray": fake_pystray()}):
+        indicator.start(Mock(), "secret")
+    icon = FakeIcon.instances[-1]
+
+    indicator.notify("A reply is ready.", title="Reply ready")
+    indicator.notify("Default title")
+    assert icon.notifications == [
+        ("A reply is ready.", "Reply ready"),
+        ("Default title", "Subconscious"),
+    ]
+
+
+def test_notify_never_raises_when_the_backend_lacks_it():
+    FakeIcon.instances.clear()
+    indicator = SystemTrayStatusIndicator("http://127.0.0.1:1/api/v1/")
+    with patch.dict("sys.modules", {"pystray": fake_pystray()}):
+        indicator.start(Mock(), "secret")
+    icon = FakeIcon.instances[-1]
+
+    def boom(_message, _title=None):
+        raise NotImplementedError("this tray has no notifications")
+
+    icon.notify = boom
+    with pytest.warns(RuntimeWarning):
+        indicator.notify("should warn, not raise")
 
 
 def test_missing_desktop_backend_warns_without_crashing_engine():

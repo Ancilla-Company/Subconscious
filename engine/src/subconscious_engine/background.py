@@ -27,6 +27,8 @@ class BackgroundStatusIndicator(Protocol):
 
     def set_clients(self, clients: tuple[ClientInfo, ...]) -> None: ...
 
+    def notify(self, message: str, *, title: str | None = None) -> None: ...
+
     def stop(self) -> None: ...
 
 
@@ -265,9 +267,31 @@ class SystemTrayStatusIndicator:
                     RuntimeWarning,
                 )
 
+    def notify(self, message: str, *, title: str | None = None) -> None:
+        """Show a desktop notification balloon from the tray icon.
+
+        A no-op when there is no icon, and never raises: some pystray backends
+        (notably certain Linux trays) do not implement notifications, so a
+        failure here must not disturb the turn that triggered it.
+        """
+        with self._lock:
+            icon = self._icon
+        if icon is None:
+            return
+        try:
+            icon.notify(message, title or "Subconscious")
+        except Exception as error:
+            warnings.warn(
+                f"Tray notification could not be shown: {error}", RuntimeWarning
+            )
+
     def stop(self) -> None:
         with self._lock:
             icon = self._icon
             self._icon = None
         if icon is not None:
+            try:
+                icon.remove_notification()
+            except Exception:
+                pass
             icon.stop()

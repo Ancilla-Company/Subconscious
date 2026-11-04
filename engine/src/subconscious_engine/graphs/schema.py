@@ -93,6 +93,9 @@ class GraphSchema(BaseModel):
     kind: GraphKind
     entry_node: str
     description: str = ""
+    # Most node visits one run may make. Graphs may loop (a retry or review cycle), so a
+    # run that keeps cycling stops with an error instead of running forever.
+    max_steps: int = Field(default=50, ge=1, le=200)
     nodes: list[GraphNode]
 
     @model_validator(mode="after")

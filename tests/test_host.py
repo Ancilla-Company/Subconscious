@@ -34,6 +34,9 @@ class FakeIndicator:
     def set_clients(self, clients):
         self.client_updates.append(clients)
 
+    def notify(self, message, title=None):
+        pass
+
     def stop(self):
         self.stop_calls += 1
 

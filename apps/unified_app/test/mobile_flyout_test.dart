@@ -83,11 +83,11 @@ void main() {
                 .first,
           )
           .color;
-      // No section starts selected by default (chat is the active section
-      // but has no button; Threads is the first navigational button).
+      // Chat is the active section by default and has no menu button of its
+      // own; it is reached through Threads, so Threads is the lit item and the
+      // menu is never blank.
       expect(fill(0), Colors.transparent); // Workspaces
-      expect(fill(1), Colors.transparent); // Threads
-      expect(fill(1), isNot(colors.secondaryContainer));
+      expect(fill(1), colors.secondaryContainer); // Threads (stands in for chat)
     });
 
     testWidgets('Threads stays open in the flyout and selecting one opens chat', (
@@ -117,7 +117,9 @@ void main() {
       await tester.tap(find.byTooltip('Open navigation menu'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Threads'));
+      // Target the nav button, not the ThreadsList header: the chat page is the
+      // default, so flyoutSection already shows the thread list in the flyout.
+      await tester.tap(find.widgetWithText(FlyoutNavButton, 'Threads'));
       await tester.pumpAndSettle();
       expect(dashboard.selectedSection, DashboardSection.threads);
       expect(Scaffold.of(tester.element(find.byType(AppBar))).isDrawerOpen, isTrue);
@@ -130,6 +132,25 @@ void main() {
       expect(dashboard.selectedThread?.uuid, 'thread-1');
       expect(Scaffold.of(tester.element(find.byType(AppBar))).isDrawerOpen, isFalse);
       expect(find.byType(EngineChatPanel), findsOneWidget);
+
+      // Reopening the flyout keeps Threads selected: the chat page is reached
+      // through Threads, so the menu never loses its active item.
+      expect(dashboard.flyoutSection, DashboardSection.threads);
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      final ColorScheme colors = Theme.of(tester.element(find.byType(Drawer)))
+          .colorScheme;
+      final Color? threadsFill = tester
+          .widget<Material>(
+            find
+                .descendant(
+                  of: find.widgetWithText(FlyoutNavButton, 'Threads'),
+                  matching: find.byType(Material),
+                )
+                .first,
+          )
+          .color;
+      expect(threadsFill, colors.secondaryContainer);
     });
   }
 }

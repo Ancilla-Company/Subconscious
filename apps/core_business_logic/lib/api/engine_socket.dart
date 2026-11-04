@@ -15,6 +15,12 @@ abstract interface class EngineSocket {
     String? workspaceUuid,
     String? modelId,
     ChatFileContext? fileContext,
+    List<String>? mentionedAgents,
+
+    /// A connected client whose client-specific tools (e.g. the browser
+    /// extension's page tools) should answer this turn's tool calls. The model
+    /// still runs on the engine; null asks the driving client as before.
+    String? clientExecutor,
   });
   void registerUiTools();
 

@@ -215,7 +215,7 @@ void main() {
   test('stored tool records of every age become cards; unreadable ones are skipped', () async {
     final (EngineLlmProvider provider, _) = await providerOver();
     provider.replaceEngineHistory(<ChatMessage>[
-      stored('t1', 'tool', jsonEncode(<String, dynamic>{'toolName': 'get_note', 'output': 'x', 'outcome': 'success'})),
+      stored('t1', 'tool', jsonEncode(<String, dynamic>{'toolName': 'recall', 'output': 'x', 'outcome': 'success'})),
       stored('t2', 'tool', 'not json'),
     ]);
     expect(roles(provider), 'tool:completed');
@@ -271,7 +271,7 @@ void main() {
       expect(find.text('remove skill'), findsOneWidget); // title from the tool name
 
       await tester.pumpWidget(
-        host(const ToolCallInfo(toolCallId: 'c', toolName: 'delete_note', status: 'pending')),
+        host(const ToolCallInfo(toolCallId: 'c', toolName: 'forget', status: 'pending')),
       );
       expect(find.text('Needs approval'), findsOneWidget);
     });

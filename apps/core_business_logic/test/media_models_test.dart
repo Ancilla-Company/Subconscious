@@ -95,6 +95,39 @@ void main() {
       expect(message.toJson().containsKey('attachments'), isFalse);
     });
 
+    test('an assistant message carries per-turn telemetry and writes it back', () {
+      final ChatMessage message = ChatMessage.fromJson(<String, dynamic>{
+        'uuid': 'm',
+        'threadUuid': 't',
+        'role': 'assistant',
+        'content': 'hi',
+        'elapsedMs': 1500,
+        'inputTokens': 10,
+        'outputTokens': 20,
+        'totalTokens': 30,
+      });
+      expect(message.elapsed, const Duration(milliseconds: 1500));
+      expect(message.totalTokens, 30);
+      expect(message.inputTokens, 10);
+      expect(message.outputTokens, 20);
+      final Map<String, dynamic> json = message.toJson();
+      expect(json['elapsedMs'], 1500);
+      expect(json['totalTokens'], 30);
+    });
+
+    test('older messages without telemetry read as null and omit the keys', () {
+      final ChatMessage message = ChatMessage.fromJson(<String, dynamic>{
+        'uuid': 'm',
+        'threadUuid': 't',
+        'role': 'assistant',
+        'content': 'hi',
+      });
+      expect(message.elapsed, isNull);
+      expect(message.totalTokens, isNull);
+      expect(message.toJson().containsKey('elapsedMs'), isFalse);
+      expect(message.toJson().containsKey('totalTokens'), isFalse);
+    });
+
     test(
       'an inline attachment sends its bytes; an uploaded one only its id',
       () {

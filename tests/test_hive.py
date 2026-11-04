@@ -394,6 +394,11 @@ ALLOWED_HTTP = {
     ("GET", "/api/v1/workspaces"),
     ("GET", "/api/v1/workspaces/x"),
     ("GET", "/api/v1/workspaces/x/threads"),
+    ("GET", "/api/v1/workspaces/x/files"),
+    ("GET", "/api/v1/workspaces/x/files/search"),
+    ("GET", "/api/v1/workspaces/x/files/content"),
+    ("GET", "/api/v1/workspaces/x/files/version"),
+    ("GET", "/api/v1/workspaces/x/files/preview"),
     ("POST", "/api/v1/threads"),
     ("GET", "/api/v1/threads/x"),
     ("GET", "/api/v1/threads/x/messages"),
@@ -454,11 +459,19 @@ def test_authz_matrix_every_real_route_per_role(tmp_path):
             for denied in (
                 "/api/v1/account/login", "/api/v1/settings", "/api/v1/model-configurations",
                 "/api/v1/tools", "/api/v1/rag/index", "/api/v1/hive/nodes", "/api/v1/hive/enroll",
-                "/api/v1/workspaces/x/files", "/api/v1/events", "/api/v1/hive/remote-tools",
+                "/api/v1/events", "/api/v1/hive/remote-tools",
+                "/api/v1/workspaces/x/files/directory", "/api/v1/workspaces/x/files/move",
+                "/api/v1/workspaces/x/files/copy",
             ):
                 for role in authz.ROLES:
                     for method in ("GET", "POST", "PUT", "DELETE"):
                         assert not authz.authorize_http(role, method, denied)
+            # Files are read-only over the tunnel: no create, edit or delete.
+            for role in authz.ROLES:
+                for method in ("POST", "PUT", "DELETE"):
+                    for suffix in ("", "/content", "/search"):
+                        assert not authz.authorize_http(
+                            role, method, f"/api/v1/workspaces/x/files{suffix}")
             assert not authz.authorize_http("nobody", "GET", "/api/v1/health")
     run(scenario())
 

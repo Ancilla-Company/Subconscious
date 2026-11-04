@@ -17,7 +17,7 @@ MUTATION = UPDATE
 
 _EXPLICIT: dict[str, str] = {
     "calculate": READ, "convert_units": READ, "convert_timezone": READ,
-    "remember": CREATE, "save_note": CREATE, "search_knowledge": READ,
+    "remember": CREATE, "search_knowledge": READ,
     "complete_todo": UPDATE, "replace_in_file": UPDATE, "run_command": UPDATE,
     "forget": DELETE, "forget_all": DELETE,
     # Tool/skill management (see services.tool_management; approval is forced for these anyway).
@@ -29,6 +29,10 @@ _EXPLICIT: dict[str, str] = {
     # Agent management (see services.agent_tools; approval is forced for the mutating ones).
     "create_agent": CREATE, "update_agent": UPDATE, "delete_agent": DELETE,
     "list_agents": READ, "get_agent": READ,
+    # Agent workflow graphs and skills (services.agent_graph_tools; approval is forced for the
+    # changing ones).
+    "get_agent_graph": READ, "check_agent_graph": READ, "set_agent_graph": UPDATE,
+    "edit_agent_graph": UPDATE, "reset_agent_graph": UPDATE, "set_agent_skills": UPDATE,
     # Persistent ACP agent sessions (services.acp_session_tools). Ending one never asks.
     "start_agent_session": UPDATE, "send_agent_session": UPDATE, "end_agent_session": UPDATE,
     "list_agent_sessions": READ,
@@ -41,9 +45,9 @@ _EXPLICIT: dict[str, str] = {
 PLATFORM_READ_TOOLS: frozenset[str] = frozenset({
     # tool and skill management (listing only; the mutating ones stay approval-gated)
     "list_configured_tools", "get_configured_tool", "list_skills", "get_skill_info", "read_skill",
-    "list_agent_sessions", "list_agents", "get_agent",
+    "list_agent_sessions", "list_agents", "get_agent", "get_agent_graph", "check_agent_graph",
     # workspace data
-    "list_todos", "recall", "list_memories", "list_notes", "get_note", "list_contacts", "find_contact",
+    "list_todos", "recall", "list_memories", "list_contacts", "find_contact",
     "search_knowledge",
     # this turn's context
     "list_context_files", "read_context_file", "read_attachment",
@@ -96,6 +100,8 @@ NEVER_REMEMBER: frozenset[str] = frozenset({
     "remove_skill",
     # services.agent_tools.FORCED_APPROVAL
     "create_agent", "update_agent", "delete_agent",
+    # services.agent_graph_tools.FORCED_APPROVAL
+    "set_agent_graph", "edit_agent_graph", "reset_agent_graph", "set_agent_skills",
     # api.websocket._UI_TOOL_NAMES
     "set_ui_theme_color", "set_ui_lighting_mode", "open_ui_workspace_file", "navigate_ui",
     "set_workspace_builtin_tool_enabled",

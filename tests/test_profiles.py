@@ -63,6 +63,9 @@ class _NoTray:
     def set_clients(self, clients):
         self.clients = clients
 
+    def notify(self, message, title=None):
+        pass
+
     def stop(self):
         pass
 

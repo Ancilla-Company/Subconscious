@@ -32,6 +32,32 @@ enum DashboardSection {
   settings,
 }
 
+/// The site a browser-extension tool names when it fails only because the
+/// browser has not granted access to it ("Grant access to https://x.com in the
+/// extension (Site access)"), or null for any other error.
+String? siteAccessOriginFrom(String? error) {
+  if (error == null) return null;
+  final Match? match = RegExp(
+    r'^Grant access to (https?://\S+?) in the extension',
+  ).firstMatch(error.trim());
+  return match?.group(1);
+}
+
+/// A browser tool call held until the user allows access to its site.
+final class _SiteAccessWaiter {
+  _SiteAccessWaiter({
+    required this.origin,
+    required this.fail,
+    required this.retry,
+    required this.timer,
+  });
+
+  final String origin;
+  final void Function(String message) fail;
+  final Future<void> Function() retry;
+  final Timer timer;
+}
+
 final class WorkspaceDirectoryRoot {
   const WorkspaceDirectoryRoot({required this.index, required this.path});
 
@@ -302,6 +328,15 @@ final class DashboardController extends ChangeNotifier {
       _selectedSection == DashboardSection.chat ||
           _selectedSection == DashboardSection.threads
       ? _contextSection
+      : _selectedSection;
+
+  /// Which flyout menu item is highlighted. On the phone layout the chat has
+  /// no menu entry of its own: it is reached only by opening a thread from the
+  /// Threads list, so the chat page keeps Threads selected. Every other
+  /// section maps to itself.
+  DashboardSection get flyoutSection =>
+      _selectedSection == DashboardSection.chat
+      ? DashboardSection.threads
       : _selectedSection;
 
   bool accountShortcutSelected = false;
@@ -929,6 +964,59 @@ final class DashboardController extends ChangeNotifier {
 
   static int _compareAgents(AgentInfo a, AgentInfo b) =>
       a.name.toLowerCase().compareTo(b.name.toLowerCase());
+
+  /// Opens a chat thread for [agent]: switches the dashboard to the chat
+  /// section and selects the agent's standing thread in the active workspace,
+  /// creating one bound to the agent if none exists yet.
+  ///
+  /// The binding travels on the thread's `agentUuid`; the engine resolves that
+  /// agent's instructions, model, tools and approvals for every turn of the
+  /// thread. An engine that does not persist the binding still gets a normal
+  /// thread, so the chat opens either way.
+  Future<void> openAgentChat(AgentInfo agent) async {
+    final RestEngineClient? client = repository?.rest;
+    final Workspace? workspace =
+        (agent.workspaceUuid == null ? null : _workspaceByUuid(agent.workspaceUuid)) ??
+        threadsWorkspace;
+    if (client == null || !isConnected || workspace == null) {
+      throw StateError('Connect to a workspace before opening an agent chat.');
+    }
+
+    // Look for the agent's existing thread in this workspace.
+    ThreadInfo? existing;
+    try {
+      final List<ThreadInfo> loaded = await client
+          .listThreads(workspace.uuid)
+          .timeout(requestTimeout);
+      for (final ThreadInfo thread in loaded) {
+        if (thread.agentUuid == agent.uuid) {
+          existing = thread;
+          break;
+        }
+      }
+      if (!_disposed) threads = loaded;
+    } on Object {
+      // A failed list is not fatal: fall through and create a fresh thread.
+    }
+
+    final ThreadInfo target =
+        existing ??
+        await client
+            .createThread(
+              workspaceUuid: workspace.uuid,
+              title: 'Chat with ${agent.name}',
+              defaultModelId: agent.defaultModelId ?? workspace.defaultModelId,
+              agentUuid: agent.uuid,
+            )
+            .timeout(requestTimeout);
+    if (_disposed) return;
+    if (threads.every((ThreadInfo item) => item.uuid != target.uuid)) {
+      threads = <ThreadInfo>[target, ...threads];
+    }
+    _threadsWorkspaceUuid = workspace.uuid;
+    selectedSection = DashboardSection.chat;
+    await selectThread(target);
+  }
 
   /// When a failed read of the saved state may be tried again, so a broken
   /// settings route is not hit on every connection check.
@@ -1590,11 +1678,39 @@ final class DashboardController extends ChangeNotifier {
       fail('The tool arguments are malformed.');
       return;
     }
+    await _runExtensionTool(
+      socket,
+      turnId,
+      requestId,
+      group,
+      toolName,
+      jsonEncode(rawArguments ?? const <String, dynamic>{}),
+    );
+  }
+
+  /// Calls one extension tool and answers the engine. A tool that fails only
+  /// because the browser has not granted access to the site is held back for
+  /// the user ([pendingSiteAccessOrigin]); it runs again once they allow it.
+  Future<void> _runExtensionTool(
+    EngineSocket socket,
+    String turnId,
+    String requestId,
+    String group,
+    String toolName,
+    String argumentsJson, {
+    bool retried = false,
+  }) async {
+    void fail(String message) => socket.sendClientToolResult(
+      turnId: turnId,
+      requestId: requestId,
+      ok: false,
+      error: message,
+    );
     try {
       final ExtensionToolResult outcome = await _extensionHost.callTool(
         group,
         toolName,
-        jsonEncode(rawArguments ?? const <String, dynamic>{}),
+        argumentsJson,
       );
       if (outcome.ok) {
         socket.sendClientToolResult(
@@ -1603,11 +1719,113 @@ final class DashboardController extends ChangeNotifier {
           ok: true,
           result: outcome.result,
         );
-      } else {
-        fail(outcome.error ?? 'The browser tool failed.');
+        return;
       }
+      final String message = outcome.error ?? 'The browser tool failed.';
+      final String? origin = retried ? null : siteAccessOriginFrom(message);
+      if (origin == null) {
+        fail(message);
+        return;
+      }
+      _holdForSiteAccess(
+        origin,
+        message: message,
+        fail: fail,
+        retry: () => _runExtensionTool(
+          socket,
+          turnId,
+          requestId,
+          group,
+          toolName,
+          argumentsJson,
+          retried: true,
+        ),
+      );
     } on Object catch (caughtError) {
       fail('$caughtError');
+    }
+  }
+
+  // --- site access ----------------------------------------------------------
+  //
+  // Browsers only grant access to a site from a user click, so a browser tool
+  // cannot grant it for itself in the middle of a call. The call waits here and
+  // the chat shows an Allow button; the click grants access and re-runs it.
+
+  final List<_SiteAccessWaiter> _siteAccessQueue = <_SiteAccessWaiter>[];
+
+  /// How long a browser tool waits for the user before it is failed. The engine
+  /// gives up on a tool call after a while, so waiting longer is pointless.
+  static const Duration siteAccessWait = Duration(seconds: 45);
+
+  /// The site the extension needs the user to allow, or null.
+  String? get pendingSiteAccessOrigin =>
+      _siteAccessQueue.isEmpty ? null : _siteAccessQueue.first.origin;
+
+  void _holdForSiteAccess(
+    String origin, {
+    required String message,
+    required void Function(String) fail,
+    required Future<void> Function() retry,
+  }) {
+    late final _SiteAccessWaiter waiter;
+    waiter = _SiteAccessWaiter(
+      origin: origin,
+      fail: fail,
+      retry: retry,
+      timer: Timer(siteAccessWait, () {
+        if (!_siteAccessQueue.remove(waiter)) return;
+        waiter.fail(message);
+        if (!_disposed) notifyListeners();
+      }),
+    );
+    _siteAccessQueue.add(waiter);
+    notifyListeners();
+  }
+
+  /// Removes and returns every waiter for the site at the head of the queue.
+  List<_SiteAccessWaiter> _takeSiteAccessWaiters() {
+    if (_siteAccessQueue.isEmpty) return const <_SiteAccessWaiter>[];
+    final String origin = _siteAccessQueue.first.origin;
+    final List<_SiteAccessWaiter> taken = <_SiteAccessWaiter>[
+      for (final _SiteAccessWaiter w in _siteAccessQueue)
+        if (w.origin == origin) w,
+    ];
+    _siteAccessQueue.removeWhere(taken.contains);
+    for (final _SiteAccessWaiter w in taken) {
+      w.timer.cancel();
+    }
+    return taken;
+  }
+
+  /// The Allow button. Call it straight from the tap: the permission request
+  /// must be the first thing awaited, while the click still counts.
+  Future<void> allowSiteAccess() async {
+    final String? origin = pendingSiteAccessOrigin;
+    if (origin == null) return;
+    final bool granted = await _extensionHost.requestOrigins(<String>[
+      '$origin/*',
+    ]);
+    final List<_SiteAccessWaiter> waiters = _takeSiteAccessWaiters();
+    notifyListeners();
+    for (final _SiteAccessWaiter w in waiters) {
+      if (granted) {
+        await w.retry();
+      } else {
+        w.fail('Access to $origin was not allowed in the browser.');
+      }
+    }
+  }
+
+  /// The Not now button: the waiting tools fail with a reason the agent can
+  /// pass on.
+  void declineSiteAccess() {
+    final String? origin = pendingSiteAccessOrigin;
+    if (origin == null) return;
+    final List<_SiteAccessWaiter> waiters = _takeSiteAccessWaiters();
+    notifyListeners();
+    for (final _SiteAccessWaiter w in waiters) {
+      w.fail('The user declined browser access to $origin.');
     }
   }
 
@@ -1654,6 +1872,19 @@ final class DashboardController extends ChangeNotifier {
         return;
       case 'engine.shutdown':
         onEngineQuit?.call();
+        return;
+      case 'clients.changed':
+        // The engine's connected-client set changed: refresh the composer's
+        // run-on targets at once, so a client that just connected (or left) is
+        // offered (or dropped) without a devices-page refresh.
+        final Object? rawClients = data['clients'];
+        if (rawClients is List) {
+          executors?.applyConnectedClients(<ConnectedClient>[
+            for (final Object? entry in rawClients)
+              if (ConnectedClient.tryParse(entry) case final ConnectedClient c)
+                c,
+          ]);
+        }
         return;
       case 'client.tool.request':
         unawaited(_handleClientToolRequest(frame, data));
@@ -3776,6 +4007,10 @@ final class DashboardController extends ChangeNotifier {
       timer.cancel();
     }
     _oauthExpiryTimers.clear();
+    for (final _SiteAccessWaiter waiter in _siteAccessQueue) {
+      waiter.timer.cancel();
+    }
+    _siteAccessQueue.clear();
     _engineEventRepository = null;
     _unsubscribeExtensionTools?.call();
     _unsubscribeExtensionTools = null;

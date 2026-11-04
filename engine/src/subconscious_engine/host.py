@@ -381,6 +381,12 @@ class EngineHost:
                 self._status_indicator.start(self.request_quit, self.token.value)
                 if self.profiles is not None:
                     self.profiles.push_clients()
+                # Let the turn/agent-run code raise desktop notifications without
+                # knowing about the tray. A no-op when headless.
+                indicator = self._status_indicator
+                self.app.state.notify_desktop = (
+                    lambda message, title=None: indicator.notify(message, title=title)
+                )
             self._ready.set()
             # Resume an existing account session and start the hive only if the
             # user is signed in; failures never block the local engine.

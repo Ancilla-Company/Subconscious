@@ -80,6 +80,8 @@ final class PeerEngineSocket with TaskSocketMixin implements EngineSocket {
     String? workspaceUuid,
     String? modelId,
     ChatFileContext? fileContext,
+    List<String>? mentionedAgents,
+    String? clientExecutor,
   }) {
     if ((threadUuid == null) == (workspaceUuid == null)) {
       throw ArgumentError(
@@ -95,6 +97,10 @@ final class PeerEngineSocket with TaskSocketMixin implements EngineSocket {
         if (modelId != null) 'model_id': modelId,
         if (fileContext != null && !fileContext.isEmpty)
           'file_context': fileContext.toJson(),
+        if (mentionedAgents != null && mentionedAgents.isNotEmpty)
+          'mentioned_agents': mentionedAgents,
+        if (clientExecutor != null && clientExecutor.isNotEmpty)
+          'client_executor': clientExecutor,
       },
     );
   }

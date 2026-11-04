@@ -5,7 +5,7 @@ from typing import Any, Callable
 
 from sqlalchemy import delete, func, select
 
-from subconscious_engine.storage.models import (Contact, Note, TodoItem, Workspace,
+from subconscious_engine.storage.models import (Contact, TodoItem, Workspace,
                                                  WorkspaceMemory, utc_now)
 
 ToolFactory = Callable[[Any], Any]
@@ -155,52 +155,6 @@ def _memory_factory(context: Any, action: str) -> Any:
             "forget": forget, "clear": forget_all}[action]
 
 
-def _notes_factory(context: Any, action: str) -> Any:
-    async def save_note(title: str, content: str, tags: str = "") -> dict[str, Any]:
-        async with context.database.session() as session:
-            workspace_id = await _workspace_id(context, session)
-            row = Note(workspace_id=workspace_id, title=title, content=content, tags=tags)
-            session.add(row)
-            await session.commit()
-            return {"status": "success", "note": {"id": row.id, "title": row.title,
-                "tags": row.tags, "created_at": row.created_at.strftime("%Y-%m-%d %H:%M:%S")}}
-
-    async def list_notes(tag: str | None = None) -> dict[str, Any]:
-        async with context.database.session() as session:
-            workspace_id = await _workspace_id(context, session)
-            query = select(Note).where(Note.workspace_id == workspace_id)
-            if tag:
-                query = query.where(Note.tags.contains(tag))
-            rows = (await session.scalars(query.order_by(Note.created_at.desc()))).all()
-            return {"notes": [{"id": row.id, "title": row.title, "tags": row.tags,
-                "created_at": row.created_at.strftime("%Y-%m-%d %H:%M:%S")} for row in rows]}
-
-    async def get_note(note_id: int) -> dict[str, Any]:
-        async with context.database.session() as session:
-            workspace_id = await _workspace_id(context, session)
-            row = await session.scalar(select(Note).where(
-                Note.id == note_id, Note.workspace_id == workspace_id))
-            if row is None:
-                return {"status": "error", "message": "Note not found"}
-            return {"status": "success", "note": {"id": row.id, "title": row.title,
-                "content": row.content, "tags": row.tags,
-                "created_at": row.created_at.strftime("%Y-%m-%d %H:%M:%S"),
-                "updated_at": row.updated_at.strftime("%Y-%m-%d %H:%M:%S")}}
-
-    async def delete_note(note_id: int) -> dict[str, Any]:
-        async with context.database.session() as session:
-            workspace_id = await _workspace_id(context, session)
-            row = await session.scalar(select(Note).where(
-                Note.id == note_id, Note.workspace_id == workspace_id))
-            if row is None:
-                return {"status": "error", "message": "Note not found"}
-            await session.delete(row)
-            await session.commit()
-            return {"status": "success", "message": f"Note #{note_id} deleted"}
-
-    return {"save": save_note, "list": list_notes, "get": get_note, "delete": delete_note}[action]
-
-
 def _contacts_factory(context: Any, action: str) -> Any:
     async def add_contact(name: str, email: str = "", phone: str = "",
                           notes: str = "") -> dict[str, Any]:
@@ -288,12 +242,6 @@ def database_tool_entries() -> list[ToolEntry]:
         ("memory", "forget", "Delete a workspace fact by key.", "forget"),
         ("memory", "forget_all", "Clear all workspace memory.", "clear"),
     ]
-    notes = [
-        ("notes", "save_note", "Create a note in the current workspace.", "save"),
-        ("notes", "list_notes", "List notes, optionally filtered by tag.", "list"),
-        ("notes", "get_note", "Retrieve a note by ID.", "get"),
-        ("notes", "delete_note", "Permanently delete a note by ID.", "delete"),
-    ]
     contacts = [
         ("contacts", "add_contact", "Save a workspace contact.", "add"),
         ("contacts", "list_contacts", "List workspace contacts.", "list"),
@@ -306,8 +254,6 @@ def database_tool_entries() -> list[ToolEntry]:
                    for slug, name, doc, action in todo)
     entries.extend((slug, name, doc, _bind(_memory_factory, action))
                    for slug, name, doc, action in memory)
-    entries.extend((slug, name, doc, _bind(_notes_factory, action))
-                   for slug, name, doc, action in notes)
     entries.extend((slug, name, doc, _bind(_contacts_factory, action))
                    for slug, name, doc, action in contacts)
     return entries

@@ -24,6 +24,7 @@ from .schema import (
 class GraphRuntimeState:
     values: dict[str, Any] = field(default_factory=dict)
     output: str = ""
+    steps: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class GraphDependencies:
 
 class DeclarativeNode(BaseNode[GraphRuntimeState, GraphDependencies, str]):
     definition: ClassVar[NodeSchema]
+    max_steps: ClassVar[int] = 50
     next_nodes: dict[str, "DeclarativeNode"]
 
     def __init__(self) -> None:
@@ -59,6 +61,11 @@ class DeclarativeNode(BaseNode[GraphRuntimeState, GraphDependencies, str]):
         self, ctx: GraphRunContext[GraphRuntimeState, GraphDependencies]
     ) -> BaseNode[GraphRuntimeState, GraphDependencies, str] | End[str]:
         node = self.definition
+        ctx.state.steps += 1
+        if ctx.state.steps > self.max_steps:
+            raise RuntimeError(
+                f"The graph made more than {self.max_steps} steps without finishing "
+                f"(stopped at node '{node.id}'). Check it for a loop with no way out.")
         await ctx.deps.emit({"type": "node.started", "node_id": node.id})
         if isinstance(node, EndNode):
             await ctx.deps.emit({"type": "node.completed", "node_id": node.id})
@@ -119,7 +126,8 @@ class GraphCompiler:
             node_class = type(
                 f"Declarative_{node_id.replace('-', '_')}",
                 (DeclarativeNode,),
-                {"definition": node, "get_node_id": get_node_id},
+                {"definition": node, "get_node_id": get_node_id,
+                 "max_steps": definition.max_steps},
             )
             classes.append(node_class)
             instances[node_id] = node_class()

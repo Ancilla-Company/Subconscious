@@ -99,12 +99,19 @@ class GraphEngine:
         tool_node_executor: ToolNodeExecutor | None = None,
         assertions: Sequence[AssertionResult] = (),
         friction_signals: Sequence[FrictionSignal] = (),
+        graph: CompiledGraph | None = None,
     ) -> ForegroundResult:
+        """Run the foreground graph, or ``graph`` (an agent's own) when one is given.
+
+        ``state["agent_instructions"]``, when set, is added to the prompt of every answering
+        node (``stream`` true), so an agent's instructions apply whatever graph it runs.
+        """
+        compiled = graph or self.foreground
         run_id = str(uuid4())
         started = perf_counter()
         telemetry = ExecutionTelemetry(
             run_id=run_id,
-            graph_id=self.foreground.schema.graph_id,
+            graph_id=compiled.schema.graph_id,
             final_status=RunStatus.SUCCESS,
             assertions=list(assertions),
             friction_signals=list(friction_signals),
@@ -112,10 +119,10 @@ class GraphEngine:
         records: list[dict[str, Any]] = []
         await self._enter_foreground()
         await event_sink({"type": "run.started", "run_id": run_id,
-                          "graph_id": self.foreground.schema.graph_id})
+                          "graph_id": compiled.schema.graph_id})
         try:
             text = await self._execute_graph(
-                self.foreground, model, prompt, history, tools, approve,
+                compiled, model, prompt, history, tools, approve,
                 state or {}, event_sink, telemetry, records, tool_node_executor,
             )
             telemetry.final_status = RunStatus.SUCCESS
@@ -161,6 +168,9 @@ class GraphEngine:
         async def execute_llm(node: LlmNode, system_prompt: str,
                               _: GraphRuntimeState) -> NodeResult:
             node_started = perf_counter()
+            instructions = str(runtime_state.values.get("agent_instructions") or "").strip()
+            if node.stream and instructions and instructions not in system_prompt:
+                system_prompt = f"{system_prompt}\n\nAgent instructions:\n{instructions}"
             resolved_tools = self.registry.resolve_graph_tools(
                 node.tools, available_tools,
                 subconscious=self.subconscious_tools if compiled.schema.kind.value == "subconscious" else None,

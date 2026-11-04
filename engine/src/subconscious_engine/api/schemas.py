@@ -44,6 +44,8 @@ class ThreadDto(WireModel):
     default_model_id: str | None = None
     tools_config: str | None = None
     approval_config: str | None = None
+    # Set when the thread is a conversation with an agent; null for a human thread.
+    agent_uuid: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -55,6 +57,8 @@ class CreateThreadRequest(WireModel):
     default_model_id: str | None = None
     tools_config: str | None = None
     approval_config: str | None = None
+    # Bind the new thread to an agent, so chatting in it runs that agent.
+    agent_uuid: str | None = None
 
 
 class UpdateThreadRequest(WireModel):
@@ -84,6 +88,12 @@ class MessageDto(WireModel):
     content: str
     created_at: datetime
     attachments: list[AttachmentDto] = Field(default_factory=list)
+    # Per-turn telemetry for the final assistant answer; None on other rows and on messages
+    # stored before the telemetry migration.
+    elapsed_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
 
 
 class SendMessageRequest(WireModel):

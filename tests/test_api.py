@@ -212,9 +212,21 @@ def test_authenticated_workspace_thread_and_message_crud_and_validation(tmp_path
             thread = thread_response.json()
             thread_id = thread["uuid"]
             assert thread["workspaceUuid"] == workspace_id
+            assert thread.get("agentUuid") is None
             assert [item["uuid"] for item in (await client.get(
                 f"/api/v1/workspaces/{workspace_id}/threads", headers=auth()
             )).json()] == [thread_id]
+
+            # A thread can be bound to an agent at creation; the binding round-trips.
+            agent_thread = (await client.post(
+                "/api/v1/threads", headers=auth(),
+                json={"workspaceUuid": workspace_id, "title": "With agent",
+                      "agentUuid": "agent-xyz"},
+            )).json()
+            assert agent_thread["agentUuid"] == "agent-xyz"
+            assert (await client.get(
+                f"/api/v1/threads/{agent_thread['uuid']}", headers=auth()
+            )).json()["agentUuid"] == "agent-xyz"
 
             bad_message = await client.post(
                 "/api/v1/messages", headers=auth(),

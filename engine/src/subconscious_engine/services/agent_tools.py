@@ -47,12 +47,24 @@ def _parse(raw: str | None) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def _parse_list(raw: str | None) -> list[str] | None:
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, list) else None
+
+
 def _summary(agent: AgentDto) -> dict[str, Any]:
     return {"id": agent.uuid, "name": agent.name, "description": agent.description,
             "scope": "account" if agent.workspace_uuid is None else "workspace",
             "enabled": agent.enabled, "model": agent.default_model_id,
             "customTools": agent.tools_config is not None,
-            "customApprovals": agent.approval_config is not None}
+            "customApprovals": agent.approval_config is not None,
+            "customGraph": agent.graph_config is not None,
+            "skills": _parse_list(agent.skills_config)}
 
 
 class AgentTools:
@@ -211,21 +223,26 @@ class AgentTools:
 
     async def _find(self, session: Any, name: str,
                     workspace_uuid: str | None) -> tuple[AgentDto | None, str | None]:
-        """Resolve an id or name among the agents visible here; ambiguity is an error naming them."""
-        wanted = (name or "").strip().casefold()
-        if not wanted:
-            return None, "An agent name is required."
-        visible = await AgentDefinitionService(session).list_all(workspace_uuid)
-        matches = [a for a in visible if a.uuid.casefold() == wanted] \
-            or [a for a in visible if a.name.casefold() == wanted]
-        if len(matches) == 1:
-            return matches[0], None
-        if not matches:
-            known = ", ".join(sorted(a.name for a in visible)) or "none"
-            return None, f"No agent named '{name}'. Known agents: {known}."
-        listing = "; ".join(f"{a.name} ({_summary(a)['scope']}, id {a.uuid})" for a in matches)
-        return None, f"'{name}' is ambiguous: {listing}. Use the id."
+        return await find_agent(session, name, workspace_uuid)
 
     async def _announce(self, event: str, agent: AgentDto) -> None:
         if self.publish is not None:
             await self.publish(event, agent_event(agent))
+
+
+async def find_agent(session: Any, name: str,
+                     workspace_uuid: str | None) -> tuple[AgentDto | None, str | None]:
+    """Resolve an id or name among the agents visible here; ambiguity is an error naming them."""
+    wanted = (name or "").strip().casefold()
+    if not wanted:
+        return None, "An agent name is required."
+    visible = await AgentDefinitionService(session).list_all(workspace_uuid)
+    matches = [a for a in visible if a.uuid.casefold() == wanted] \
+        or [a for a in visible if a.name.casefold() == wanted]
+    if len(matches) == 1:
+        return matches[0], None
+    if not matches:
+        known = ", ".join(sorted(a.name for a in visible)) or "none"
+        return None, f"No agent named '{name}'. Known agents: {known}."
+    listing = "; ".join(f"{a.name} ({_summary(a)['scope']}, id {a.uuid})" for a in matches)
+    return None, f"'{name}' is ambiguous: {listing}. Use the id."

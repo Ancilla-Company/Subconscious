@@ -87,6 +87,18 @@ final class _Directory extends ChangeNotifier implements ExecutorDirectory {
   String? nameOf(String nodeId) =>
       options.where((ExecutorOption o) => o.nodeId == nodeId).firstOrNull?.name;
   @override
+  String? clientNameOf(String clientId) =>
+      options.where((ExecutorOption o) => o.clientId == clientId).firstOrNull?.name;
+  @override
+  void applyConnectedClients(List<ConnectedClient> clients) {
+    options = <ExecutorOption>[
+      ...options.where((ExecutorOption o) => !o.isClient),
+      for (final ConnectedClient c in clients)
+        ExecutorOption(clientId: c.id, name: c.name, platform: c.type),
+    ];
+    notifyListeners();
+  }
+  @override
   Future<String?> loadSelection(String threadUuid) async => null;
   @override
   Future<void> saveSelection(String threadUuid, String? nodeId) async {}
@@ -103,6 +115,11 @@ const ExecutorOption _laptop = ExecutorOption(
   name: 'Work laptop',
   platform: 'macos',
   tier: 'ws-relay',
+);
+const ExecutorOption _browser = ExecutorOption(
+  clientId: 'c_browser',
+  name: 'Browser extension',
+  platform: 'browser_extension',
 );
 
 void main() {
@@ -127,14 +144,18 @@ void main() {
     (WidgetTester tester) async {
       final (EngineLlmProvider provider, _) = await providerOver();
       final _Directory directory = _Directory(<ExecutorOption>[_home, _laptop]);
-      String? chosen = 'unset';
+      ExecutorOption? chosen;
+      bool called = false;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: ExecutorPicker(
               provider: provider,
               directory: directory,
-              onSelected: (String? id) => chosen = id,
+              onSelected: (ExecutorOption? option) {
+                chosen = option;
+                called = true;
+              },
             ),
           ),
         ),
@@ -147,7 +168,38 @@ void main() {
       expect(find.text('macos \u00b7 ws-relay'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey<String>('executor-n_laptop')));
       await tester.pumpAndSettle();
-      expect(chosen, 'n_laptop');
+      expect(called, isTrue);
+      expect(chosen?.nodeId, 'n_laptop');
+    },
+  );
+
+  testWidgets(
+    'a connected client is offered and reported as a client target',
+    (WidgetTester tester) async {
+      final (EngineLlmProvider provider, _) = await providerOver();
+      final _Directory directory = _Directory(<ExecutorOption>[_home, _browser]);
+      ExecutorOption? chosen;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ExecutorPicker(
+              provider: provider,
+              directory: directory,
+              onSelected: (ExecutorOption? option) => chosen = option,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('executor-picker')));
+      await tester.pumpAndSettle();
+      expect(find.text('Browser extension'), findsOneWidget);
+      expect(find.text('client \u00b7 browser_extension'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('executor-client:c_browser')),
+      );
+      await tester.pumpAndSettle();
+      expect(chosen?.isClient, isTrue);
+      expect(chosen?.clientId, 'c_browser');
     },
   );
 
@@ -161,7 +213,7 @@ void main() {
           body: ExecutorPicker(
             provider: provider,
             directory: _Directory(<ExecutorOption>[_home]),
-            onSelected: (String? _) {},
+            onSelected: (ExecutorOption? _) {},
           ),
         ),
       ),
@@ -242,6 +294,37 @@ void main() {
     expect(deltas.join(), 'ok');
     expect(provider.taskStatus, isNull);
     expect(link.sent.any((Envelope e) => e.type == 'task.submit'), isFalse);
+  });
+
+  test('a client executor runs on the engine and carries client_executor', () async {
+    final (EngineLlmProvider provider, _Link link) = await providerOver();
+    link.script = (Envelope e) {
+      if (e.type != 'chat.send') return;
+      link.receive(
+        'events',
+        Envelope(
+          type: 'chat.delta',
+          id: e.id,
+          data: const <String, dynamic>{'delta': 'done'},
+        ),
+      );
+      link.receive(
+        'events',
+        Envelope(type: 'chat.done', id: e.id, data: const <String, dynamic>{}),
+      );
+    };
+    provider.selectClientExecutor('c_browser');
+    final List<String> deltas = await provider
+        .sendMessageStream('hello')
+        .toList();
+    expect(deltas.join(), 'done');
+    // The model runs on the engine (chat.send), not as a remote task.
+    expect(provider.taskStatus, isNull);
+    expect(link.sent.any((Envelope e) => e.type == 'task.submit'), isFalse);
+    final Envelope chat = link.sent.firstWhere(
+      (Envelope e) => e.type == 'chat.send',
+    );
+    expect(chat.dataMap!['client_executor'], 'c_browser');
   });
 
   test('a failed task keeps its error and marks the state failed', () async {

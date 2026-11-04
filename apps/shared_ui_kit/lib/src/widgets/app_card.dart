@@ -62,6 +62,8 @@ final class AppSectionCard extends StatefulWidget {
     required this.child,
     this.subtitle,
     this.trailing,
+    this.titleStyle,
+    this.headerActions,
     this.expandable = false,
     this.initiallyExpanded = true,
     this.expanded,
@@ -76,6 +78,17 @@ final class AppSectionCard extends StatefulWidget {
   final String? subtitle;
   final Widget child;
   final Widget? trailing;
+
+  /// Overrides the title's look (font family, size, weight), merged over the
+  /// default heading style. Null keeps the standard bold section heading.
+  final TextStyle? titleStyle;
+
+  /// A widget shown directly under the header row and always visible, even when
+  /// the card is collapsed. Unlike [child] it is not inside the expander, and
+  /// unlike the toggle area it stays interactive — meant for controls that
+  /// belong to the header itself (for example a device's Approve/Remove row).
+  final Widget? headerActions;
+
   final bool expandable;
   final bool initiallyExpanded;
 
@@ -119,7 +132,7 @@ final class _AppSectionCardState extends State<AppSectionCard> {
     final Widget titles = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        AppSectionHeading(title: widget.title),
+        AppSectionHeading(title: widget.title, style: widget.titleStyle),
         if (widget.subtitle != null)
           Text(
             widget.subtitle!,
@@ -199,6 +212,18 @@ final class _AppSectionCardState extends State<AppSectionCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           header,
+
+          // Always-visible header controls (e.g. a device's action buttons);
+          // stay interactive and outside the collapsing body.
+          if (widget.headerActions != null)
+            Padding(
+              padding: EdgeInsets.only(
+                left: inset,
+                right: inset,
+                bottom: open ? 0 : inset,
+              ),
+              child: widget.headerActions,
+            ),
 
           AnimatedSize(
             duration: const Duration(milliseconds: 180),

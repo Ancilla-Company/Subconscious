@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../models/agent_graph.dart';
 import '../models/approval_policy.dart';
 import '../models/catalog_models.dart';
 import '../models/engine_models.dart';
@@ -166,6 +167,7 @@ final class RestEngineClient {
     String? description,
     String? defaultModelId,
     String? toolsConfig,
+    String? agentUuid,
   }) async {
     final Map<String, dynamic> json = await _sendMap(
       'POST',
@@ -176,6 +178,7 @@ final class RestEngineClient {
         if (description != null) 'description': description,
         if (defaultModelId != null) 'defaultModelId': defaultModelId,
         if (toolsConfig != null) 'toolsConfig': toolsConfig,
+        if (agentUuid != null) 'agentUuid': agentUuid,
       },
     );
     return ThreadInfo.fromJson(json);
@@ -861,6 +864,64 @@ final class RestEngineClient {
     await _sendMap('PUT', 'agents/${_segment(uuid)}', agent.toJson()),
   );
   Future<void> deleteAgent(String uuid) => _delete('agents/${_segment(uuid)}');
+
+  /// The workflow graph an agent runs: its own, or the engine's default when
+  /// it has none ([AgentGraphView.isCustom] tells which).
+  Future<AgentGraphView> getAgentGraph(String agentUuid) async =>
+      AgentGraphView.fromJson(
+        await _getMap('agents/${_segment(agentUuid)}/graph', authenticate: true),
+      );
+
+  /// A one-step starter graph (the engine's JSON) to build a workflow from.
+  Future<Map<String, dynamic>> getAgentGraphTemplate() async {
+    final Map<String, dynamic> body = await _getMap(
+      'agent-graphs/template',
+      authenticate: true,
+    );
+    return (body['graph'] as Map).cast<String, dynamic>();
+  }
+
+  /// Asks the engine whether [graph] (JSON text) is a valid agent graph,
+  /// without saving it.
+  Future<AgentGraphCheck> validateAgentGraph(String graph) async =>
+      AgentGraphCheck.fromJson(
+        await _sendMap('POST', 'agent-graphs/validate', <String, dynamic>{
+          'graph': graph,
+        }),
+      );
+
+  /// The triggers (schedules, loops, external hooks) that run an agent unattended.
+  Future<List<TriggerInfo>> listTriggers(String agentUuid) async => _getList(
+    'agents/${_segment(agentUuid)}/triggers',
+    TriggerInfo.fromJson,
+  );
+  Future<TriggerInfo> createTrigger(
+    String agentUuid,
+    TriggerRequest trigger,
+  ) async => TriggerInfo.fromJson(
+    await _sendMap('POST', 'agents/${_segment(agentUuid)}/triggers', trigger.toJson()),
+  );
+  Future<TriggerInfo> updateTrigger({
+    required String agentUuid,
+    required String triggerId,
+    required TriggerRequest trigger,
+  }) async => TriggerInfo.fromJson(
+    await _sendMap(
+      'PUT',
+      'agents/${_segment(agentUuid)}/triggers/${_segment(triggerId)}',
+      trigger.toJson(),
+    ),
+  );
+  Future<void> deleteTrigger(String agentUuid, String triggerId) =>
+      _delete('agents/${_segment(agentUuid)}/triggers/${_segment(triggerId)}');
+
+  /// Fire a trigger now (manual run / test). Returns the run outcome payload.
+  Future<Map<String, dynamic>> fireTrigger(String agentUuid, String triggerId) async =>
+      _sendMap(
+        'POST',
+        'agents/${_segment(agentUuid)}/triggers/${_segment(triggerId)}/fire',
+        <String, dynamic>{},
+      );
 
   Future<AppStateEntry?> getAppState(String key) async {
     try {

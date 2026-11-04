@@ -36,7 +36,10 @@ MAX_RESPONSE_BODY_BYTES = 6 * 1024 * 1024
 MAX_IN_FLIGHT = 8
 REQUEST_TIMEOUT_SECONDS = 60.0
 ALLOWED_REQUEST_HEADERS = frozenset({"content-type", "accept", "accept-language"})
-ALLOWED_RESPONSE_HEADERS = frozenset({"content-type", "etag", "cache-control"})
+# ``x-preview-kind`` and ``content-disposition`` are how a file preview names its kind and file.
+ALLOWED_RESPONSE_HEADERS = frozenset(
+    {"content-type", "etag", "cache-control", "x-preview-kind", "content-disposition"}
+)
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE"})
 
 

@@ -309,6 +309,135 @@ void main() {
     },
   );
 
+  const String needAccess =
+      'Grant access to https://www.linkedin.com in the extension (Site access)';
+
+  /// First call fails for lack of site access; calls after it succeed.
+  void failUntilGranted() {
+    int attempts = 0;
+    host.onCall = (String g, String t, String a) async => attempts++ == 0
+        ? const ExtensionToolResult.failure(needAccess)
+        : ExtensionToolResult.success(<String, dynamic>{'tool': t, 'ran': true});
+  }
+
+  test('the site is read out of the extension\'s access error', () {
+    expect(siteAccessOriginFrom(needAccess), 'https://www.linkedin.com');
+    expect(
+      siteAccessOriginFrom(
+        'Grant access to http://localhost:8080 in the extension (Site access)',
+      ),
+      'http://localhost:8080',
+    );
+    expect(siteAccessOriginFrom('Tab closed'), isNull);
+    expect(siteAccessOriginFrom('cannot access this page (PDF viewer)'), isNull);
+    expect(siteAccessOriginFrom(null), isNull);
+  });
+
+  testWidgets(
+    'a tool that needs site access waits for Allow, then runs again',
+    (WidgetTester tester) async {
+      failUntilGranted();
+      await start(tester);
+      socket.controller.add(_toolRequest('r1', 'browser', 'read_page'));
+      await _settle(tester);
+      // Held, not failed: the engine has no answer yet and the chat can ask.
+      expect(socket.results, isEmpty);
+      expect(controller.pendingSiteAccessOrigin, 'https://www.linkedin.com');
+
+      await controller.allowSiteAccess();
+      await _settle(tester);
+      expect(host.requestedOrigins, <String>['https://www.linkedin.com/*']);
+      expect(host.calls, hasLength(2), reason: 'the same call ran again');
+      expect(socket.results.single.requestId, 'r1');
+      expect(socket.results.single.ok, isTrue);
+      expect(socket.results.single.result, <String, dynamic>{
+        'tool': 'read_page',
+        'ran': true,
+      });
+      expect(controller.pendingSiteAccessOrigin, isNull);
+      controller.dispose();
+      await tester.pump();
+    },
+  );
+
+  testWidgets('one Allow releases every call waiting on that site', (
+    WidgetTester tester,
+  ) async {
+    host.onCall = (String g, String t, String a) async =>
+        host.requestedOrigins.isEmpty
+        ? const ExtensionToolResult.failure(needAccess)
+        : ExtensionToolResult.success(<String, dynamic>{'tool': t});
+    await start(tester);
+    socket.controller
+      ..add(_toolRequest('r1', 'browser', 'read_page'))
+      ..add(_toolRequest('r2', 'browser', 'open_tab'));
+    await _settle(tester);
+    expect(socket.results, isEmpty);
+    await controller.allowSiteAccess();
+    await _settle(tester);
+    expect(host.requestedOrigins, hasLength(1), reason: 'asked once');
+    expect(
+      socket.results.map((_Result r) => (r.requestId, r.ok)).toList(),
+      <(String, bool)>[('r1', true), ('r2', true)],
+    );
+    controller.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('a refused browser prompt fails the call with the site named', (
+    WidgetTester tester,
+  ) async {
+    host.grantOrigins = false;
+    host.onCall = (String g, String t, String a) async =>
+        const ExtensionToolResult.failure(needAccess);
+    await start(tester);
+    socket.controller.add(_toolRequest('r1', 'browser', 'read_page'));
+    await _settle(tester);
+    await controller.allowSiteAccess();
+    await _settle(tester);
+    expect(host.calls, hasLength(1), reason: 'not retried without access');
+    expect(socket.results.single.ok, isFalse);
+    expect(socket.results.single.error, contains('https://www.linkedin.com'));
+    expect(controller.pendingSiteAccessOrigin, isNull);
+    controller.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('Not now fails the call so the agent can tell the user', (
+    WidgetTester tester,
+  ) async {
+    failUntilGranted();
+    await start(tester);
+    socket.controller.add(_toolRequest('r1', 'browser', 'read_page'));
+    await _settle(tester);
+    controller.declineSiteAccess();
+    await _settle(tester);
+    expect(host.requestedOrigins, isEmpty);
+    expect(socket.results.single.ok, isFalse);
+    expect(socket.results.single.error, contains('declined'));
+    expect(controller.pendingSiteAccessOrigin, isNull);
+    controller.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('a call still failing after access is granted is not held again', (
+    WidgetTester tester,
+  ) async {
+    host.onCall = (String g, String t, String a) async =>
+        const ExtensionToolResult.failure(needAccess);
+    await start(tester);
+    socket.controller.add(_toolRequest('r1', 'browser', 'read_page'));
+    await _settle(tester);
+    await controller.allowSiteAccess();
+    await _settle(tester);
+    // Granted but the host still says no: report it rather than ask forever.
+    expect(socket.results.single.ok, isFalse);
+    expect(socket.results.single.error, needAccess);
+    expect(controller.pendingSiteAccessOrigin, isNull);
+    controller.dispose();
+    await tester.pump();
+  });
+
   testWidgets('hiding the app stops the host watcher', (
     WidgetTester tester,
   ) async {

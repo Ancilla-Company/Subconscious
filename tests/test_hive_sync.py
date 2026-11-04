@@ -23,7 +23,6 @@ from subconscious_engine.storage.models import (
     Contact,
     ConversationThread,
     Message,
-    Note,
     SyncLog,
     SyncPending,
     Workspace,
@@ -148,13 +147,17 @@ def test_migration_upgrades_existing_database_with_backup_and_is_idempotent(tmp_
             assert workspace.origin_node_id is None and workspace.deleted_at is None
             expected_ms = int(datetime(2024, 2, 2, 10, 0, 0, 500000, tzinfo=timezone.utc).timestamp() * 1000)
             assert workspace.hlc == format_stamp(expected_ms, 0)
-            notes = (await session.scalars(select(Note))).all()
-            uuids = {n.uuid for n in notes} | {c.uuid for c in (await session.scalars(select(Contact))).all()}
-            assert len(uuids) == 3 and all(len(u) == 36 for u in uuids)
+            # Migration 1 backfilled uuids on contacts (notes too, before migration 9 drops notes).
+            uuids = {c.uuid for c in (await session.scalars(select(Contact))).all()}
+            assert len(uuids) == 1 and all(len(u) == 36 for u in uuids)
+            # The notes table is removed by migration 9; nothing references it anymore.
+            table_names = [r[0] for r in (await session.execute(text(
+                "SELECT name FROM sqlite_master WHERE type='table'")))]
+            assert "notes" not in table_names
             messages = (await session.scalars(select(Message).order_by(Message.id))).all()
             assert messages[0].hlc < messages[1].hlc  # derived from created_at, order preserved
             versions = [r[0] for r in (await session.execute(text("SELECT version FROM schema_migrations")))]
-            assert versions == [1, 2, 3, 4, 5, 6]
+            assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
             for table in ("sync_log", "sync_state", "sync_pending", "sync_field_clock", "tasks", "hive_meta",
                           "remote_tool_audit"):
                 await session.execute(text(f"SELECT count(*) FROM {table}"))
@@ -165,8 +168,7 @@ def test_migration_upgrades_existing_database_with_backup_and_is_idempotent(tmp_
         await again.initialize()
         assert again.last_backup is None
         async with again.session() as session:
-            after = {n.uuid for n in (await session.scalars(select(Note))).all()}
-            after |= {c.uuid for c in (await session.scalars(select(Contact))).all()}
+            after = {c.uuid for c in (await session.scalars(select(Contact))).all()}
             assert sorted(after) == before
         await again.close()
         assert len(list(tmp_path.glob("subconscious.db.bak-*"))) == 1
@@ -188,7 +190,8 @@ def test_migration_one_is_safe_to_rerun_after_an_interrupted_upgrade(tmp_path):
         await database.initialize()
         async with database.session() as session:
             assert (await session.scalar(select(ConversationThread))).hlc is not None
-            assert all(n.uuid for n in (await session.scalars(select(Note))).all())
+            # Migration 1's contact uuid backfill survived the interrupted/rerun upgrade.
+            assert all(c.uuid for c in (await session.scalars(select(Contact))).all())
         await database.close()
 
     run(scenario())
@@ -200,7 +203,8 @@ def test_fresh_database_is_created_current_without_a_backup(tmp_path):
         await database.initialize()
         assert database.last_backup is None
         async with database.session() as session:
-            assert [r[0] for r in await session.execute(text("SELECT version FROM schema_migrations"))] == [1, 2, 3, 4, 5, 6]
+            assert [r[0] for r in await session.execute(text("SELECT version FROM schema_migrations"))] == [
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         await database.close()
         assert not list(tmp_path.glob("*.bak-*"))
 

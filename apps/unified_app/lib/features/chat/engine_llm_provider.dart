@@ -44,6 +44,11 @@ final class EngineChatMessage {
   /// on this device (a reply still streaming, or one not yet reloaded).
   String? serverId;
 
+  /// Uuid of the agent that authored this message, when one did. Null means
+  /// the human user or the thread's own assistant. The panel resolves it to
+  /// an agent name and shows a small author chip on the bubble.
+  String? authorAgentUuid;
+
   /// Name of the hive node that produced this message, when known (shown as
   /// a badge on assistant messages).
   String? ranOn;
@@ -100,8 +105,14 @@ final class EngineLlmProvider extends ChangeNotifier {
   /// engine through the unchanged chat path.
   String? executorNodeId;
 
-  /// Resolves a node id to a display name (set by the app from the hive
-  /// directory).
+  /// A connected client whose client-specific tools should answer this thread's
+  /// tool calls. The model still runs on the connected engine (the normal chat
+  /// path), so this is independent of [executorNodeId] (remote-engine routing):
+  /// at most one is set at a time. Null asks the driving client, as before.
+  String? clientExecutorId;
+
+  /// Resolves a node or client id to a display name (set by the app from the
+  /// hive directory / connected-client list).
   String? Function(String nodeId)? nodeNameOf;
 
   /// State of the task started by the latest remote-executor message.
@@ -132,6 +143,17 @@ final class EngineLlmProvider extends ChangeNotifier {
   void selectExecutor(String? nodeId) {
     if (executorNodeId == nodeId) return;
     executorNodeId = nodeId;
+    // An engine executor and a client executor are mutually exclusive targets.
+    if (nodeId != null) clientExecutorId = null;
+    notifyListeners();
+  }
+
+  /// Chooses a connected client to answer this thread's client tool calls (the
+  /// model still runs on the engine). Null clears it.
+  void selectClientExecutor(String? clientId) {
+    if (clientExecutorId == clientId) return;
+    clientExecutorId = clientId;
+    if (clientId != null) executorNodeId = null;
     notifyListeners();
   }
 
@@ -233,6 +255,17 @@ final class EngineLlmProvider extends ChangeNotifier {
       };
       if (converted != null) {
         converted.serverId = message.uuid;
+        converted.authorAgentUuid = message.authorAgentUuid;
+        // Carry the stored telemetry onto the rebuilt bubble, so the elapsed/token footer
+        // shows on every reloaded assistant message, not just the one that streamed live.
+        if (converted.origin == EngineChatMessageOrigin.assistant) {
+          converted.elapsed = message.elapsed;
+          final int? stored = message.totalTokens;
+          if (stored != null && stored > 0) {
+            converted.tokens = stored;
+            converted.tokensEstimated = false;
+          }
+        }
         _history.add(converted);
         _timestamps[converted] = message.createdAt;
       }
@@ -333,6 +366,7 @@ final class EngineLlmProvider extends ChangeNotifier {
   Stream<String> sendMessageStream(
     String prompt, {
     core.ChatFileContext? fileContext,
+    List<String>? mentionedAgents,
   }) async* {
     final EngineChatMessage user = EngineChatMessage.user(
       prompt,
@@ -351,6 +385,7 @@ final class EngineLlmProvider extends ChangeNotifier {
       await for (final String delta in _stream(
         prompt,
         fileContext: fileContext,
+        mentionedAgents: mentionedAgents,
         onDone: (Map<String, dynamic> data) => doneData = data,
         onActivity: _applyActivity,
       )) {
@@ -398,11 +433,16 @@ final class EngineLlmProvider extends ChangeNotifier {
 
   /// Starts a turn that this provider owns, so it survives the panel going
   /// away. Completes when the turn ends and fails if the turn failed.
-  Future<void> runTurn(String prompt, {core.ChatFileContext? fileContext}) {
+  Future<void> runTurn(String prompt, {core.ChatFileContext? fileContext,
+      List<String>? mentionedAgents}) {
     final Completer<void> completion = Completer<void>();
     lastError = null;
     late final StreamSubscription<String> subscription;
-    subscription = sendMessageStream(prompt, fileContext: fileContext).listen(
+    subscription = sendMessageStream(
+      prompt,
+      fileContext: fileContext,
+      mentionedAgents: mentionedAgents,
+    ).listen(
       (_) {
         // Notifications from sendMessageStream redraw the streaming response.
       },
@@ -479,6 +519,7 @@ final class EngineLlmProvider extends ChangeNotifier {
   Stream<String> _stream(
     String prompt, {
     core.ChatFileContext? fileContext,
+    List<String>? mentionedAgents,
     void Function(Map<String, dynamic>)? onDone,
     void Function(core.ChatActivity)? onActivity,
   }) {
@@ -490,7 +531,10 @@ final class EngineLlmProvider extends ChangeNotifier {
         workspaceUuid: workspaceUuid,
         modelId: modelId,
         fileContext: fileContext,
+        mentionedAgents: mentionedAgents,
         onActivity: onActivity,
+        onDone: onDone,
+        clientExecutor: clientExecutorId,
       );
     }
     return _runTask(prompt, executor, fileContext, onActivity);

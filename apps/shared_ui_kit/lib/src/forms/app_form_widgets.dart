@@ -350,16 +350,22 @@ final class AppFormError extends StatelessWidget {
 
 /// Heading for a form or settings page.
 final class AppSectionHeading extends StatelessWidget {
-  const AppSectionHeading({required this.title, super.key});
+  const AppSectionHeading({required this.title, this.style, super.key});
 
   final String title;
 
+  /// Replaces the default heading look (18 pt bold `titleMedium`). Merged over
+  /// the default, so set only what differs, for example the font family or size.
+  final TextStyle? style;
+
   @override
-  Widget build(BuildContext context) => Text(
-    title,
-    style: Theme.of(context).textTheme.titleMedium
-        ?.copyWith(fontSize: 18, fontWeight: FontWeight.bold),
-  );
+  Widget build(BuildContext context) {
+    final TextStyle? base = Theme.of(context).textTheme.titleMedium?.copyWith(
+      fontSize: 18,
+      fontWeight: FontWeight.bold,
+    );
+    return Text(title, style: style == null ? base : base?.merge(style) ?? style);
+  }
 }
 
 /// The right-aligned row of form buttons (Delete / Cancel / Save). Put plain

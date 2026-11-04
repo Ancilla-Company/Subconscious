@@ -79,6 +79,12 @@ class ConversationThread(SyncColumns, Base):
     tools_config: Mapped[str | None] = mapped_column(Text)
     skills_config: Mapped[str | None] = mapped_column(Text)
     approval_config: Mapped[str | None] = mapped_column(Text)
+    # When set, this thread is bound to an agent (``agents.uuid``); the turn resolves that
+    # agent's instructions/model/tools/approval. ``kind`` is "chat" for the standing
+    # conversation a user holds with the agent, or "agent_run" for a thread spun up by a
+    # trigger firing. NULL agent_uuid + "chat" is an ordinary human thread.
+    agent_uuid: Mapped[str | None] = mapped_column(String, index=True)
+    kind: Mapped[str] = mapped_column(String, default="chat")
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     workspace: Mapped[Workspace] = relationship(back_populates="threads")
@@ -92,6 +98,18 @@ class Message(SyncColumns, Base):
     thread_id: Mapped[int] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"))
     role: Mapped[str] = mapped_column(String)
     content: Mapped[str] = mapped_column(Text)
+    # The agent (``agents.uuid``) that authored this message, when one did. NULL means the
+    # human user or the thread's own assistant. ``role`` still carries user/assistant/system/
+    # tool; this is metadata on top, so history loading and the role filter are unchanged.
+    author_agent_uuid: Mapped[str | None] = mapped_column(String)
+    # Per-turn telemetry for the final assistant answer: how long the turn took and the token
+    # usage the model reported. NULL on user/system/tool rows and on assistant rows older than
+    # the telemetry migration, so history loading stays unchanged; the GUI simply omits the
+    # footer figures it does not have.
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    total_tokens: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     thread: Mapped[ConversationThread] = relationship(back_populates="messages")
 
@@ -227,7 +245,41 @@ class AgentRecord(Base):
     default_model_id: Mapped[str | None] = mapped_column(String)
     tools_config: Mapped[str | None] = mapped_column(Text)
     approval_config: Mapped[str | None] = mapped_column(Text)
+    # The agent's own workflow: a validated foreground GraphSchema as JSON. NULL runs the
+    # engine's default graph. ``skills_config`` is a JSON list of skill names the agent
+    # works with; NULL inherits the thread's/workspace's selection.
+    graph_config: Mapped[str | None] = mapped_column(Text)
+    skills_config: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class TriggerRecord(Base):
+    """An automation that runs an agent unattended (local to this engine, never synced).
+
+    ``kind`` is "schedule" (fires at times computed from ``spec``), "loop" (re-runs after each
+    run finishes, bounded by ``spec``) or "external" (fired by an internal event; no clock).
+    ``spec`` is JSON whose shape depends on ``kind``. ``prompt`` is the message handed to the
+    agent each firing. ``thread_uuid`` NULL means a fresh "agent_run" thread per firing;
+    a value appends to that standing thread. ``next_fire_at`` is the scheduler's due time
+    (NULL for external or a paused trigger).
+    """
+
+    __tablename__ = "triggers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String, unique=True, default=new_uuid)
+    agent_uuid: Mapped[str] = mapped_column(String, index=True)
+    workspace_uuid: Mapped[str | None] = mapped_column(String)
+    thread_uuid: Mapped[str | None] = mapped_column(String)
+    name: Mapped[str | None] = mapped_column(String)
+    kind: Mapped[str] = mapped_column(String)
+    spec: Mapped[str] = mapped_column(Text, default="{}")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(default=True)
+    next_fire_at: Mapped[datetime | None]
+    last_fired_at: Mapped[datetime | None]
+    last_status: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
 
@@ -255,18 +307,6 @@ class WorkspaceMemory(Base):
     key: Mapped[str] = mapped_column(String)
     value: Mapped[str] = mapped_column(Text)
     source_thread_id: Mapped[int | None] = mapped_column(ForeignKey("threads.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = mapped_column(default=utc_now)
-    updated_at: Mapped[datetime] = mapped_column(default=utc_now)
-
-
-class Note(Base):
-    __tablename__ = "notes"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    uuid: Mapped[str] = mapped_column(String, unique=True, default=new_uuid)
-    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
-    title: Mapped[str] = mapped_column(String)
-    content: Mapped[str] = mapped_column(Text, default="")
-    tags: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
 

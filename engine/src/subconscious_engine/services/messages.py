@@ -54,4 +54,6 @@ class MessageService:
     def _dto(row: Message, thread_uuid: str, attachments: "list[AttachmentDto] | None" = None) -> MessageDto:
         role = cast(Literal["user", "assistant", "system", "tool"], row.role)
         return MessageDto(uuid=row.uuid, thread_uuid=thread_uuid, role=role,
-                          content=row.content, created_at=row.created_at, attachments=attachments or [])
+                          content=row.content, created_at=row.created_at, attachments=attachments or [],
+                          elapsed_ms=row.elapsed_ms, input_tokens=row.input_tokens,
+                          output_tokens=row.output_tokens, total_tokens=row.total_tokens)

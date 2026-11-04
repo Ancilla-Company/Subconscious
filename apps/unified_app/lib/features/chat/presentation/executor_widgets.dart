@@ -36,15 +36,15 @@ final class ExecutorPicker extends StatelessWidget {
     super.key,
   });
 
-  /// Size of the trigger, matching the other composer controls.`n  final AppIconButtonSize size;`n  final double? minTouchTarget;
-
   /// Size of the trigger, matching the other composer controls.
   final AppIconButtonSize size;
   final double? minTouchTarget;
 
   final EngineLlmProvider provider;
   final ExecutorDirectory directory;
-  final ValueChanged<String?> onSelected;
+
+  /// Called with the chosen target, or null for the connected engine (home).
+  final ValueChanged<ExecutorOption?> onSelected;
   final bool enabled;
 
   @override
@@ -53,44 +53,65 @@ final class ExecutorPicker extends StatelessWidget {
       listenable: Listenable.merge(<Listenable>[provider, directory]),
       builder: (BuildContext context, Widget? _) {
         final List<ExecutorOption> options = directory.options;
-        final String? selected = provider.executorNodeId;
+        // The current choice: an engine node, a connected client, or home.
+        final String? engineSelected = provider.executorNodeId;
+        final String? clientSelected = provider.clientExecutorId;
+        final String selectedKey = clientSelected != null
+            ? 'client:$clientSelected'
+            : (engineSelected ?? _homeValue);
+        final bool hasSelection =
+            engineSelected != null || clientSelected != null;
         // Nothing to choose from: keep the composer uncluttered.
-        if (options.length <= 1 && selected == null) {
+        if (options.length <= 1 && !hasSelection) {
           return const SizedBox.shrink();
         }
         final bool known =
-            selected == null ||
-            options.any((ExecutorOption o) => o.nodeId == selected);
-        final String name = selected == null
+            !hasSelection ||
+            options.any((ExecutorOption o) => o.selectionKey == selectedKey);
+        final String selectedName = !hasSelection
             ? options.first.name
-            : (directory.nameOf(selected) ?? selected);
+            : (clientSelected != null
+                  ? (directory.clientNameOf(clientSelected) ?? clientSelected)
+                  : (directory.nameOf(engineSelected!) ?? engineSelected));
+        final Map<String, ExecutorOption> byKey = <String, ExecutorOption>{
+          for (final ExecutorOption option in options)
+            option.selectionKey: option,
+        };
         // The picker carries its own trailing gap, so the composer row has no
         // extra gap when the picker is hidden (SizedBox.shrink above).
         return Padding(
           padding: const EdgeInsets.only(right: AppSpacing.control),
           child: AppPopupMenu<String>(
             key: const ValueKey<String>('executor-picker'),
-            tooltip: 'Run on: $name',
+            tooltip: 'Run on: $selectedName',
             sheetTitle: 'Run on',
             sheetBreakpoint: 600,
-            enabled: enabled && (options.length > 1 || selected != null),
+            enabled: enabled && (options.length > 1 || hasSelection),
             size: size,
             minTouchTarget: minTouchTarget,
             iconSize: 19,
-            icon: selected == null
+            icon: !hasSelection
                 ? FluentIcons.laptop_20_regular
                 : FluentIcons.phone_laptop_20_regular,
             onSelected: (String value) =>
-                onSelected(value == _homeValue ? null : value),
+                onSelected(value == _homeValue ? null : byKey[value]),
             items: <AppMenuItem<String>>[
               for (final ExecutorOption option in options)
-                _item(option, option.nodeId == selected),
+                _item(option, option.selectionKey == selectedKey),
               if (!known)
                 _item(
-                  ExecutorOption(
-                    nodeId: selected,
-                    name: '${directory.nameOf(selected) ?? selected} (offline)',
-                  ),
+                  clientSelected != null
+                      ? ExecutorOption(
+                          nodeId: null,
+                          clientId: clientSelected,
+                          name:
+                              '${directory.clientNameOf(clientSelected) ?? clientSelected} (offline)',
+                        )
+                      : ExecutorOption(
+                          nodeId: engineSelected,
+                          name:
+                              '${directory.nameOf(engineSelected!) ?? engineSelected} (offline)',
+                        ),
                   true,
                 ),
             ],
@@ -102,8 +123,8 @@ final class ExecutorPicker extends StatelessWidget {
 
   AppMenuItem<String> _item(ExecutorOption option, bool selected) =>
       AppMenuItem<String>(
-        key: ValueKey<String>('executor-${option.nodeId ?? 'home'}'),
-        value: option.nodeId ?? _homeValue,
+        key: ValueKey<String>('executor-${option.isHome ? 'home' : option.selectionKey}'),
+        value: option.selectionKey,
         label: option.name,
         subtitle: option.subtitle.isEmpty ? null : option.subtitle,
         checked: selected,

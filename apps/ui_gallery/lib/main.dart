@@ -133,6 +133,7 @@ final class _GalleryPageState extends State<_GalleryPage> {
             _surfaces(),
             _settingsPanels(),
             _chat(),
+            _whiteboard(),
             _optionPicker(context),
             _overlays(context),
             _tokens(context),
@@ -1194,6 +1195,19 @@ final class _GalleryPageState extends State<_GalleryPage> {
     ],
   );
 
+  // --- Whiteboard --------------------------------------------------------------------
+
+  Widget _whiteboard() => _Section(
+    title: 'Whiteboard',
+    children: const <Widget>[
+      _Sample(
+        'AppWhiteboard: infinite dot-grid canvas (drag to pan, scroll to zoom)',
+        _WhiteboardSample(),
+        width: 560,
+      ),
+    ],
+  );
+
   // --- Dialogs, sheets, snack bars --------------------------------------------------------
 
   Widget _overlays(BuildContext context) => _Section(
@@ -1497,6 +1511,103 @@ final class _GalleryPageState extends State<_GalleryPage> {
       ],
     );
   }
+}
+
+/// A boxed, interactive preview of [AppWhiteboard]: a few cards placed on the
+/// canvas, a toolbar to reset and step the zoom, and the dot grid behind them.
+final class _WhiteboardSample extends StatefulWidget {
+  const _WhiteboardSample();
+
+  @override
+  State<_WhiteboardSample> createState() => _WhiteboardSampleState();
+}
+
+final class _WhiteboardSampleState extends State<_WhiteboardSample> {
+  final AppWhiteboardController _board = AppWhiteboardController();
+
+  @override
+  void dispose() {
+    _board.dispose();
+    super.dispose();
+  }
+
+  // Step the zoom around the preview's own centre (280, 160 in this 560x320 box).
+  void _zoom(double factor) =>
+      _board.zoomBy(factor, pivot: const Offset(280, 160));
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: AppRadii.standard,
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: ClipRRect(
+        borderRadius: AppRadii.standard,
+        child: SizedBox(
+          height: 320,
+          child: Stack(
+            children: <Widget>[
+              AppWhiteboard(
+                controller: _board,
+                children: <AppWhiteboardNode>[
+                  AppWhiteboardNode(
+                    offset: const Offset(40, 40),
+                    child: _boardCard('Ingest', FluentIcons.arrow_download_20_regular),
+                  ),
+                  AppWhiteboardNode(
+                    offset: const Offset(260, 120),
+                    child: _boardCard('Transform', FluentIcons.wand_20_regular),
+                  ),
+                  AppWhiteboardNode(
+                    offset: const Offset(120, 220),
+                    child: _boardCard('Store', FluentIcons.database_20_regular),
+                  ),
+                ],
+              ),
+              Positioned(
+                right: 8,
+                bottom: 8,
+                child: AppToolbar(
+                  children: <Widget>[
+                    AppIconButton(
+                      tooltip: 'Zoom out',
+                      icon: FluentIcons.zoom_out_20_regular,
+                      onPressed: () => _zoom(1 / 1.2),
+                    ),
+                    AppIconButton(
+                      tooltip: 'Reset view',
+                      icon: FluentIcons.full_screen_maximize_20_regular,
+                      onPressed: _board.reset,
+                    ),
+                    AppIconButton(
+                      tooltip: 'Zoom in',
+                      icon: FluentIcons.zoom_in_20_regular,
+                      onPressed: () => _zoom(1.2),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _boardCard(String label, IconData icon) => SizedBox(
+    width: 160,
+    child: AppCard(
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 20),
+          const SizedBox(width: 8),
+          Text(label),
+        ],
+      ),
+    ),
+  );
 }
 
 final class _Block extends StatelessWidget {

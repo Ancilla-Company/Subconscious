@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from subconscious_engine.storage.database import Database
 from subconscious_engine.storage.models import (
-    AppState, Contact, ConversationThread, Message, Network, Note, TodoItem,
+    AppState, Contact, ConversationThread, Message, Network, TodoItem,
     ToolRegistryRecord, Workspace, WorkspaceMemory, utc_now,
 )
 
@@ -40,7 +40,7 @@ def test_database_initializes_all_tables_and_creates_parent_directory(tmp_path):
             async with database.engine.connect() as connection:
                 tables = await connection.run_sync(lambda sync: set(inspect(sync).get_table_names()))
             assert {"networks", "workspaces", "threads", "messages", "app_state",
-                    "tool_registry", "todo_items", "workspace_memory", "notes",
+                    "tool_registry", "todo_items", "workspace_memory", "triggers",
                     "contacts"} <= tables
             assert database.path.is_file()
         finally:
@@ -87,7 +87,6 @@ def test_foreign_keys_cascade_and_set_null_across_storage_models(tmp_path):
                              notes=None, status="open", priority="normal", due_date=None),
                     WorkspaceMemory(workspace_id=space.id, key="key", value="value",
                                     source_thread_id=thread.id),
-                    Note(workspace_id=space.id, title="note", content="body", tags=None),
                     Contact(workspace_id=space.id, name="name", email=None, phone=None, notes=None),
                 ])
                 await session.commit()
@@ -101,7 +100,7 @@ def test_foreign_keys_cascade_and_set_null_across_storage_models(tmp_path):
                 await session.delete(space)
                 await session.commit()
             async with database.session() as session:
-                for model in (TodoItem, WorkspaceMemory, Note, Contact):
+                for model in (TodoItem, WorkspaceMemory, Contact):
                     assert await session.scalar(select(func.count(model.id))) == 0
         finally:
             await database.close()

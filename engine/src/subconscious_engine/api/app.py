@@ -32,13 +32,18 @@ from subconscious_engine.subconscious_loop import SubconsciousWorker
 from subconscious_engine.services.configured_tools import ConfiguredToolRuntime
 from subconscious_engine.services.oauth import OAuthBroker
 from subconscious_engine.services.agent_tools import AgentTools
+from subconscious_engine.services.agent_message_tools import AgentMessageTools
+from subconscious_engine.services.agent_graph_tools import AgentGraphTools
 from subconscious_engine.services.tool_management import ToolManagement
 from subconscious_engine.services.rag_service import WorkspaceRagService
 from subconscious_engine.storage import Database
 from subconscious_engine.tools import ToolRegistry
 
+from subconscious_engine.services.trigger_worker import TriggerWorker
+
 from .account_routes import account_routes
 from .agent_routes import agent_routes
+from .trigger_routes import trigger_routes
 from .catalog_routes import catalog_routes
 from .event_routes import event_routes
 from .file_routes import file_routes
@@ -142,10 +147,16 @@ def create_app(
             if subconscious_worker is not None
             else None
         )
+        trigger_worker = getattr(app.state, "trigger_worker", None)
+        trigger_task = None
+        if trigger_worker is not None:
+            with logged_suppress(Exception):
+                await trigger_worker.prime()  # recompute due times across the restart
+            trigger_task = spawn_logged(trigger_worker.run())
         try:
             yield
         finally:
-            for task in (reflection_task, scheduler):
+            for task in (trigger_task, reflection_task, scheduler):
                 if task is not None:
                     task.cancel()
                     with logged_suppress(asyncio.CancelledError):
@@ -188,6 +199,7 @@ def create_app(
         *skill_routes(),
         *plugin_routes(),
         *agent_routes(),
+        *trigger_routes(),
         *rag_routes(),
         *event_routes(),
         WebSocketRoute("/api/v1/events", websocket_endpoint),
@@ -230,6 +242,8 @@ def create_app(
             "tool_management": ToolManagement(database, store, configured_tools, oauth_broker),
             "publish_agent_event": publish_agent_event,
             "agent_tools": AgentTools(database, publish_agent_event),
+            "agent_graph_tools": AgentGraphTools(database, publish_agent_event),
+            "agent_message_tools": AgentMessageTools(app),
             "rag_service": rag,
             "agent_manager": agents,
             "graph_engine": graph_engine,
@@ -241,6 +255,7 @@ def create_app(
             "hive_service": None,
             "sync_engine": SyncEngine(database),
             "task_manager": TaskManager(app),
+            "trigger_worker": TriggerWorker(app),
             "dev_models": dev_models,
         }
     )

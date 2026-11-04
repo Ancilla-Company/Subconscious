@@ -56,8 +56,18 @@ def signal_url(base_url: str) -> str:
 async def default_connect(url: str) -> SignalSocket:
     from websockets.asyncio.client import connect
 
+    # Keepalive is application level: this client sends a `ping` frame every
+    # HEARTBEAT_SECONDS and the server closes a socket idle for 60 s. The
+    # websockets library's own protocol-level ping is disabled (ping_interval=None):
+    # with it on, a brief event-loop stall (a debugger, a burst of work) misses the
+    # 20 s pong window and the socket is torn down with 1011, flapping the node
+    # offline even though nothing is wrong.
     return await connect(  # type: ignore[return-value]
-        url, max_size=MAX_FRAME_BYTES, open_timeout=15, ssl=ssl_for_url(url)
+        url,
+        max_size=MAX_FRAME_BYTES,
+        open_timeout=15,
+        ping_interval=None,
+        ssl=ssl_for_url(url),
     )
 
 

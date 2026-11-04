@@ -12,9 +12,11 @@ def run(coro):
 class Store:
     def __init__(self):
         self.items = []
+        self.telemetry = []  # one entry per stored item, parallel to ``items``
 
-    async def __call__(self, role, content):
+    async def __call__(self, role, content, telemetry=None):
         self.items.append((role, content))
+        self.telemetry.append(telemetry)
 
     def tool(self, index):
         return json.loads([c for r, c in self.items if r == "tool"][index])
@@ -125,6 +127,23 @@ def test_final_answer_is_authoritative_and_not_repeated():
         nothing_streamed = Store()
         await TurnLog(nothing_streamed).finish("answer only")
         assert nothing_streamed.items == [("assistant", "answer only")]
+
+    run(scenario())
+
+
+def test_telemetry_is_attached_to_the_final_answer_only():
+    from subconscious_engine.turn_log import TurnTelemetry
+
+    async def scenario():
+        store = Store()
+        log = TurnLog(store)
+        await log.record(delta("Checking. "))
+        await log.record(call("1", "completed", name="get_note", output="x"))
+        figures = TurnTelemetry(elapsed_ms=1200, input_tokens=5, output_tokens=15, total_tokens=20)
+        await log.finish("Done.", telemetry=figures)
+        assert [r for r, _ in store.items] == ["assistant", "tool", "assistant"]
+        # Earlier text and the tool call carry nothing; the final answer carries the figures.
+        assert store.telemetry == [None, None, figures]
 
     run(scenario())
 

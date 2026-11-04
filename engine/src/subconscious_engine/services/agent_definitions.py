@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from subconscious_engine.api.extra_schemas import AgentDto, UpsertAgentRequest
+from subconscious_engine.services.agent_graphs import normalize, validate_agent_graph
 from subconscious_engine.storage.models import AgentRecord, Workspace, utc_now
 
 MAX_NAME = 80
@@ -32,6 +33,22 @@ def _json_object(raw: str | None, label: str) -> str | None:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object.")
     return raw
+
+
+def _skill_list(raw: str | None) -> str | None:
+    """``raw`` as a normalised JSON list of skill names; None for an empty value."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as problem:
+        raise ValueError("Skills must be a JSON list of skill names.") from problem
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("Skills must be a JSON list of skill names.")
+    names = [item.strip() for item in value if item.strip()]
+    if len(names) > 50:
+        raise ValueError("An agent can work with at most 50 skills.")
+    return json.dumps(names) if names else None
 
 
 class AgentDefinitionService:
@@ -113,6 +130,12 @@ class AgentDefinitionService:
             row.tools_config = _json_object(request.tools_config, "Tools configuration")
         if creating or "approval_config" in sent:
             row.approval_config = _json_object(request.approval_config, "Approval configuration")
+        if creating or "graph_config" in sent:
+            raw_graph = (request.graph_config or "").strip()
+            # Validated and stored in canonical form; empty/null returns to the default graph.
+            row.graph_config = normalize(validate_agent_graph(raw_graph)) if raw_graph else None
+        if creating or "skills_config" in sent:
+            row.skills_config = _skill_list(request.skills_config)
         if "enabled" in sent and request.enabled is not None:
             row.enabled = request.enabled
         owner = current_owner
@@ -143,5 +166,6 @@ class AgentDefinitionService:
         return AgentDto(
             uuid=row.uuid, name=row.name, description=row.description, instructions=row.instructions,
             default_model_id=row.default_model_id, tools_config=row.tools_config,
-            approval_config=row.approval_config, workspace_uuid=workspace_uuid, enabled=row.enabled,
+            approval_config=row.approval_config, graph_config=row.graph_config,
+            skills_config=row.skills_config, workspace_uuid=workspace_uuid, enabled=row.enabled,
             created_at=row.created_at, updated_at=row.updated_at)

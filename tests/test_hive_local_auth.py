@@ -80,6 +80,9 @@ class _Registry:
     async def register_session(self, identifier, session):
         return None
 
+    async def broadcast_clients_changed(self, *, exclude_client_id=None):
+        return None
+
 
 def _hello_ack(socket):
     async def scenario():

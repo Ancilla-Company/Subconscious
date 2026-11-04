@@ -216,6 +216,9 @@ class HiveService:
         self._unsubscribe: Any = None
         self._unsubscribe_clients: Any = None
         self._clients: tuple[str, ...] = ()
+        # Full info for local clients, so the hive snapshot can offer each as a
+        # run-on target in the composer (id is what the engine routes tool calls to).
+        self._client_infos: tuple[Any, ...] = ()
         self._pending_apply: asyncio.Task[None] | None = None
 
     # --- lifecycle ----------------------------------------------------------
@@ -536,7 +539,9 @@ class HiveService:
 
     # --- callbacks -------------------------------------------------------------
     def _on_local_clients(self, infos: tuple[Any, ...]) -> None:
-        clients = tuple(info.display_name for info in infos if info.is_local)
+        local = tuple(info for info in infos if info.is_local)
+        self._client_infos = local
+        clients = tuple(info.display_name for info in local)
         self._clients = clients
         signaling = self.signaling
         if signaling is not None:
@@ -871,6 +876,17 @@ class HiveService:
             await self.peers.close_peer(node_id)
 
     # --- reporting --------------------------------------------------------------
+    def _connected_clients(self) -> list[dict[str, Any]]:
+        """Clients connected to this engine right now, as run-on targets. Read live from the
+        client registry (not hive state), limited to local clients on this machine."""
+        registry = getattr(getattr(self.app, "state", None), "client_registry", None)
+        if registry is None:
+            return []
+        return [
+            {"id": info.client_id, "name": info.display_name, "type": info.type}
+            for info in registry.local_clients()
+        ]
+
     def snapshot(self) -> dict[str, Any]:
         directory, identity, peers = self.directory, self.identity, self.peers
         signaling = self.signaling
@@ -895,6 +911,13 @@ class HiveService:
                         "clients": list(self._clients)
                         if node.id == identity.node_id
                         else list(node.clients),
+                        # Each client connected to THIS engine as a run-on target (id + name +
+                        # type), read live from the client registry so it does not depend on hive
+                        # network state. Only the self node has these; a remote node's clients are
+                        # reached through it, not here.
+                        "connected_clients": self._connected_clients()
+                        if node.id == identity.node_id
+                        else [],
                         "connection": peers.state_of(node.id) if peers else "disconnected",
                         "tier": link.tier if link else None,
                         "sas": None

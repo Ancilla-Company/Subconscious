@@ -86,6 +86,32 @@ def test_run_accepts_handshake_uses_versioned_envelopes_and_releases_on_disconne
     run(scenario())
 
 
+def test_a_new_client_tells_existing_local_clients_the_set_changed():
+    async def scenario():
+        registry = ClientRegistry()
+        # An existing local client already connected and registered.
+        existing_socket = FakeSocket(registry)
+        existing = WebSocketSession(existing_socket)
+        existing.client_id = "desktop"
+        assert await registry.acquire("desktop") == "desktop"
+        await registry.register_session("desktop", existing)
+
+        # A second client greets; the existing one should hear clients.changed.
+        joining = FakeSocket(registry, [
+            {"type": "client.hello", "data": {"clientId": "browser"}},
+            WebSocketDisconnect(code=1000),
+        ])
+        await WebSocketSession(joining).run()
+
+        changed = [f for f in existing_socket.sent if f["type"] == "clients.changed"]
+        # Join and disconnect each notify the still-connected existing client.
+        assert len(changed) >= 1
+        # The joining client is excluded from its own join notification: its only
+        # frame is the ack (it disconnected immediately after).
+        assert [f["type"] for f in joining.sent] == ["client.hello.ack"]
+    run(scenario())
+
+
 def test_hello_rejects_active_id_and_rehello_releases_previous_id():
     async def scenario():
         registry = ClientRegistry()

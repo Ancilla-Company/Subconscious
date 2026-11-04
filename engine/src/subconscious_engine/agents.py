@@ -122,7 +122,15 @@ class _ToolCallReporter:
             if isinstance(result, RetryPromptPart):
                 await self._emit(call_id, name, FAILED, error=str(result.content))
             elif getattr(result, "outcome", "success") == "success":
-                await self._emit(call_id, name, COMPLETED, output=result.content)
+                content = result.content
+                if isinstance(content, dict) and content.get("status") == "error":
+                    # The tool handled its own failure and reported it as a result: show the
+                    # call as failed (with the reason), not as completed.
+                    reason = content.get("error") or content.get("message")
+                    await self._emit(call_id, name, FAILED, output=content,
+                                     error=str(reason) if reason else "The tool call failed.")
+                else:
+                    await self._emit(call_id, name, COMPLETED, output=content)
             else:
                 await self._emit(call_id, name, FAILED, output=result.content,
                                  error=f"The tool call {getattr(result, 'outcome', 'failed')}.")

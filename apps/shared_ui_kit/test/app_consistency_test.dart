@@ -184,15 +184,104 @@ void main() {
       );
       expect(find.byType(Card), findsOneWidget);
       expect(find.text('WORKSTATION (this device)'), findsOneWidget);
-      expect(find.text('Clients: Phone'), findsOneWidget);
+      // The device's status and detail now share the section header subtitle
+      // (one Text, two lines), so match the combined string.
+      expect(find.text('Online, Full node\nClients: Phone'), findsOneWidget);
       expect(find.text('Connected'), findsOneWidget);
       expect(find.text('Remove'), findsOneWidget);
-      expect(find.byType(Divider), findsOneWidget);
-      // The client is indented relative to the device.
+      // No divider separates the device from its clients any more; the card is
+      // an expander (open by default) and the client is shown and indented.
+      expect(find.byType(Divider), findsNothing);
+      expect(find.text('Phone'), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('Phone')).dx,
         greaterThan(tester.getTopLeft(find.text('WORKSTATION (this device)')).dx),
       );
+    });
+
+    testWidgets('the client expander collapses and reopens', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(
+          SizedBox(
+            width: 420,
+            child: AppDeviceCard(
+              device: AppDeviceTile(
+                title: 'WORKSTATION',
+                subtitle: 'Online, Full node',
+              ),
+              clients: const <AppDeviceTile>[
+                AppDeviceTile(title: 'Phone', subtitle: 'Online, Client'),
+              ],
+            ),
+          ),
+        ),
+      );
+      // Open by default: the client is visible.
+      expect(find.text('Phone'), findsOneWidget);
+      // Collapsing hides the client.
+      await tester.tap(find.byIcon(Icons.expand_less));
+      await tester.pumpAndSettle();
+      expect(find.text('Phone'), findsNothing);
+      // Reopening shows it again.
+      await tester.tap(find.byIcon(Icons.expand_more));
+      await tester.pumpAndSettle();
+      expect(find.text('Phone'), findsOneWidget);
+    });
+
+    testWidgets('the device name can take its own font; default is body text', (
+      WidgetTester tester,
+    ) async {
+      Widget card({TextStyle? style}) => _host(
+        SizedBox(
+          width: 420,
+          child: AppDeviceCard(
+            titleStyle: style,
+            device: const AppDeviceTile(title: 'WORKSTATION', subtitle: 'Online'),
+            clients: const <AppDeviceTile>[
+              AppDeviceTile(title: 'Phone', subtitle: 'Online, Client'),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpWidget(card());
+      final TextStyle? plain = tester
+          .widget<Text>(find.text('WORKSTATION'))
+          .style;
+      // Not the 18 pt bold section heading any more.
+      expect(plain?.fontSize, isNot(18));
+      expect(plain?.fontWeight, isNot(FontWeight.bold));
+
+      await tester.pumpWidget(
+        card(style: const TextStyle(fontFamily: 'Consolas', fontSize: 15)),
+      );
+      final TextStyle? custom = tester
+          .widget<Text>(find.text('WORKSTATION'))
+          .style;
+      expect(custom?.fontFamily, 'Consolas');
+      expect(custom?.fontSize, 15);
+    });
+
+    testWidgets('a device with no clients is a plain card with no chevron', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(
+          SizedBox(
+            width: 420,
+            child: AppDeviceCard(
+              device: AppDeviceTile(
+                title: 'LAPTOP',
+                subtitle: 'Online, Full node',
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('LAPTOP'), findsOneWidget);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
     });
   });
 

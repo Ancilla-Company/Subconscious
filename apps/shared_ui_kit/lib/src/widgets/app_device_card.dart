@@ -9,7 +9,9 @@ import '../forms/app_form_widgets.dart';
 /// [actions] (Approve, Connect, Remove) in a button row below.
 ///
 /// A [nested] tile is a client inside its device's card: indented and tighter.
-/// Put tiles in an [AppDeviceCard]; it nests the clients for you.
+/// Put tiles in an [AppDeviceCard]; it nests the clients for you. The device
+/// (top) row is rendered by [AppDeviceCard] through [AppSectionCard], so only
+/// the client rows use this tile directly now.
 final class AppDeviceTile extends StatelessWidget {
   const AppDeviceTile({
     required this.title,
@@ -88,30 +90,68 @@ final class AppDeviceTile extends StatelessWidget {
   }
 }
 
-/// The card of a device in the account's device list: the [device] first, then
-/// its [clients] as indented rows inside the same card, separated by hairlines.
+/// The card of a device in the account's device list: the [device] on top, and
+/// — when it has [clients] — an expander whose body holds the indented client
+/// rows. Expansion is the kit's [AppSectionCard] (the same expander used by the
+/// models/tools panels), so the header-is-one-button, chevron and open/close
+/// animation are shared, not reimplemented. There is no divider between the
+/// device and its clients. A device with no clients is a plain card.
 final class AppDeviceCard extends StatelessWidget {
   const AppDeviceCard({
     required this.device,
     this.clients = const <AppDeviceTile>[],
+    this.initiallyExpanded = true,
+    this.titleStyle,
     super.key,
   });
 
   final AppDeviceTile device;
   final List<AppDeviceTile> clients;
 
+  /// The device name's look when the card expands. Null uses the body text
+  /// style, like the client rows, rather than the bold section heading.
+  final TextStyle? titleStyle;
+
+  /// Whether the clients start shown. Defaults to open so the list reads the
+  /// same as before at a glance.
+  final bool initiallyExpanded;
+
   @override
-  Widget build(BuildContext context) => AppCard(
-    padding: EdgeInsets.zero,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        device,
-        for (final AppDeviceTile client in clients) ...<Widget>[
-          const Divider(height: 1),
-          client.asClient(),
+  Widget build(BuildContext context) {
+    // No clients: a plain card with just the device tile (no expander chrome).
+    if (clients.isEmpty) {
+      return AppCard(padding: EdgeInsets.zero, child: device);
+    }
+    // One subtitle string for the section header: the device's status line and
+    // its optional detail line, joined so both still read.
+    final String subtitle = <String>[
+      device.subtitle,
+      if (device.detail != null && device.detail!.isNotEmpty) device.detail!,
+    ].join('\n');
+    return AppSectionCard(
+      // Keyless by design: the parent list keys the AppDeviceCard so this inner
+      // section keeps its expanded state across rebuilds.
+      expandable: true,
+      initiallyExpanded: initiallyExpanded,
+      padding: const EdgeInsets.all(16),
+      title: device.title,
+      titleStyle: titleStyle ?? Theme.of(context).textTheme.bodyMedium,
+      subtitle: subtitle.isEmpty ? null : subtitle,
+      trailing: device.badge,
+      // The device's own actions stay visible and interactive in the header,
+      // outside the collapsing body.
+      headerActions: device.actions.isEmpty
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: AppButtonRow(children: device.actions),
+            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final AppDeviceTile client in clients) client.asClient(),
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

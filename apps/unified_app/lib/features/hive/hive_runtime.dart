@@ -131,6 +131,10 @@ final class HiveRuntime extends ChangeNotifier implements ExecutorDirectory {
   HiveStatus status = HiveStatus.signedOut;
   Object? error;
   List<NodeView> nodes = const <NodeView>[];
+
+  /// Clients connected to the engine this app talks to, offered as run-on
+  /// targets in the composer. Read from the engine's hive snapshot.
+  List<ConnectedClient> connectedClients = const <ConnectedClient>[];
   bool _restored = false;
 
   /// True after a 502/503/504 from the hive server: the list is kept, the UI
@@ -696,7 +700,25 @@ final class HiveRuntime extends ChangeNotifier implements ExecutorDirectory {
           platform: v.node.platform,
           tier: v.tier,
         ),
+    // Connected clients: the model still runs on the engine, but these answer
+    // the turn's client-specific tool calls (e.g. a browser extension's tools).
+    for (final ConnectedClient c in connectedClients)
+      ExecutorOption(clientId: c.id, name: c.name, platform: c.type),
   ];
+
+  @override
+  String? clientNameOf(String clientId) {
+    for (final ConnectedClient c in connectedClients) {
+      if (c.id == clientId) return c.name;
+    }
+    return null;
+  }
+
+  @override
+  void applyConnectedClients(List<ConnectedClient> clients) {
+    connectedClients = List<ConnectedClient>.unmodifiable(clients);
+    notifyListeners();
+  }
 
   NodeView? _homeView() {
     final String? id = connectedNodeId;
@@ -991,6 +1013,16 @@ final class HiveRuntime extends ChangeNotifier implements ExecutorDirectory {
         for (final Object? row in rows)
           if (row is Map<String, dynamic>)
             if (_viewFromEngineRow(row) case final NodeView view) view,
+    ];
+    // Connected clients live on the self (local) node row.
+    connectedClients = <ConnectedClient>[
+      if (rows is List)
+        for (final Object? row in rows)
+          if (row is Map<String, dynamic> && row['local'] == true)
+            if (row['connected_clients'] case final List<Object?> list)
+              for (final Object? entry in list)
+                if (ConnectedClient.tryParse(entry) case final ConnectedClient c)
+                  c,
     ];
     offlineProblem = engineOfflineProblem(snapshot);
     if (offlineProblem case final String problem) {
