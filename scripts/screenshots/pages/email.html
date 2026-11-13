@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Inbox — Mail</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f6f7f9; color: #202124;
+    font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+  .app { display: grid; grid-template-columns: 240px 1fr; height: 100vh; }
+  aside { background: #fff; border-right: 1px solid #e8eaed; padding: 18px 12px; }
+  .compose { background: #15161a; color: #fff; border: none; border-radius: 18px;
+    padding: 12px 20px; font-size: 14px; font-weight: 600; width: 100%; margin-bottom: 18px; }
+  .folder { padding: 9px 14px; border-radius: 8px; font-size: 14px; color: #3c4043; }
+  .folder.active { background: #e8f0fe; color: #1452c7; font-weight: 600; }
+  main { display: flex; flex-direction: column; }
+  .toolbar { height: 56px; border-bottom: 1px solid #e8eaed; background: #fff;
+    display: flex; align-items: center; padding: 0 24px; gap: 16px; color: #5f6368; }
+  .msg { background: #fff; margin: 20px; border: 1px solid #e8eaed; border-radius: 12px; padding: 28px 32px; }
+  .subject { font-size: 22px; margin: 0 0 18px; }
+  .from { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; background: #c56b4a; color: #fff;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; }
+  .from .name { font-weight: 600; font-size: 15px; }
+  .from .meta { color: #70737a; font-size: 13px; }
+  .body p { font-size: 15px; line-height: 1.7; margin: 0 0 16px; color: #2b2d31; }
+</style>
+</head>
+<body>
+  <div class="app">
+    <aside>
+      <button class="compose">＋ Compose</button>
+      <div class="folder active">Inbox</div>
+      <div class="folder">Starred</div>
+      <div class="folder">Sent</div>
+      <div class="folder">Drafts</div>
+      <div class="folder">Archive</div>
+    </aside>
+    <main>
+      <div class="toolbar">Inbox · 1 of 38</div>
+      <div class="msg">
+        <h1 class="subject">Quick sync on the Q3 roadmap?</h1>
+        <div class="from">
+          <div class="avatar">D</div>
+          <div>
+            <div class="name">Dana Okafor</div>
+            <div class="meta">to me · Tue 9:14 AM</div>
+          </div>
+        </div>
+        <div class="body">
+          <p>Hi Alex,</p>
+          <p>Could we grab 30 minutes this week to walk through the Q3 roadmap? I'd
+            love to lock the top three priorities before the planning review on Friday.</p>
+          <p>I'm fairly open Wednesday and Thursday afternoon — send me a time that
+            works and I'll get it on the calendar.</p>
+          <p>Thanks!<br />Dana</p>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -57,6 +57,26 @@ Future<bool> pairedLocalEngineReachable(
   }
 }
 
+/// A fixed engine URL and token baked in at build time, used only by the demo
+/// build to connect straight to the demo engine (no account, no pairing).
+/// Empty in every normal build, so the pairing flow is unchanged.
+const String _demoEngineUrl = String.fromEnvironment('SUBCONSCIOUS_ENGINE_URL');
+const String _demoEngineToken = String.fromEnvironment(
+  'SUBCONSCIOUS_ENGINE_TOKEN',
+);
+
+/// The compile-time demo connection, or null when this is not a demo build.
+/// A demo build is identified by both an explicit engine URL and token being
+/// provided as dart-defines; it bypasses pairing so screenshots can run against
+/// the committed demo engine with no account.
+ExtensionConnection? demoExtensionConnection() {
+  if (_demoEngineUrl.isEmpty || _demoEngineToken.isEmpty) return null;
+  return ExtensionConnection(
+    engineUrl: _demoEngineUrl,
+    engineToken: _demoEngineToken,
+  );
+}
+
 /// Builds a repository for a paired engine connection.
 EngineRepository repositoryForConnection(
   ExtensionConnection connection,
@@ -101,6 +121,19 @@ Future<EngineRepository?> resolveExtensionRepository({
   void Function()? onLocalEngine,
   http.Client? httpClient,
 }) async {
+  // Demo build: connect straight to the baked-in demo engine, skipping the
+  // account/pairing flow entirely. Only active when the demo dart-defines are
+  // present; normal builds fall through to the pairing path below unchanged.
+  final ExtensionConnection? demo = demoExtensionConnection();
+  if (demo != null) {
+    final EngineRepository? repository = await _verified(demo, host, httpClient);
+    if (repository != null) {
+      if (isLoopbackEngineUrl(demo.engineUrl)) onLocalEngine?.call();
+      return repository;
+    }
+    // If the demo engine is not reachable, fall through so the UI still shows
+    // something rather than hanging.
+  }
   final ExtensionConnection? connection = await host.getConnection();
   if (connection != null && connection.isPaired) {
     bool rejected = false;

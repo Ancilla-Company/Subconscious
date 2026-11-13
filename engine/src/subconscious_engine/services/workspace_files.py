@@ -7,6 +7,7 @@ import builtins
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
+import errno
 import hashlib
 from io import BytesIO
 import json
@@ -204,11 +205,10 @@ class WorkspaceFileService:
         destination_path: str,
         new_name: str | None = None,
     ) -> WorkspaceFileEntryDto:
-        if source_root_index != destination_root_index:
-            raise WorkspaceFileError(400, "Moving between workspace roots is not supported.")
-        root = await self.root(workspace_uuid, source_root_index)
+        source_root = await self.root(workspace_uuid, source_root_index)
+        destination_root = await self.root(workspace_uuid, destination_root_index)
         return await asyncio.to_thread(
-            self._move_sync, root, source_path, destination_path, new_name
+            self._move_sync, source_root, source_path, destination_root, destination_path, new_name
         )
 
     async def copy(
@@ -486,11 +486,26 @@ class WorkspaceFileService:
         return WorkspaceFileEntryDto(name=directory.name, relative_path=directory.relative_to(root).as_posix(), is_directory=True)
 
     def _move_sync(
-        self, root: Path, source_path: str, destination_path: str, new_name: str | None = None
+        self,
+        source_root: Path,
+        source_path: str,
+        destination_root: Path,
+        destination_path: str,
+        new_name: str | None = None,
     ) -> WorkspaceFileEntryDto:
-        source = self._existing(root, source_path, allow_root=False)
-        destination = self._existing(root, destination_path or None, allow_root=True)
+        """Move a file or directory, within one workspace root or between two.
+
+        A same-root move is a rename of the entry's parent, handled with a
+        single `os.replace`. A cross-root move targets a different added
+        directory, which may live on a different drive or filesystem, so
+        `os.replace` can fail with EXDEV; that case falls back to a copy of
+        the source into the destination root followed by removing the
+        original, leaving the result the same as a native move.
+        """
+        source = self._existing(source_root, source_path, allow_root=False)
+        destination = self._existing(destination_root, destination_path or None, allow_root=True)
         self._ensure_existing_directory(destination)
+        same_root = os.path.normcase(str(source_root)) == os.path.normcase(str(destination_root))
         name = source.name
         if new_name is not None:
             name = new_name.strip()
@@ -498,14 +513,14 @@ class WorkspaceFileService:
                     or name.endswith((" ", ".")) or name.endswith(TEMP_SUFFIX)):
                 raise WorkspaceFileError(400, "That is not a valid file or folder name.")
         target = destination / name
-        self._ensure_within(root, target)
-        if target == source and name == source.name:
+        self._ensure_within(destination_root, target)
+        if same_root and target == source and name == source.name:
             raise WorkspaceFileError(
                 400,
                 "The source is already in the destination directory." if new_name is None
                 else "The new name is the same as the current name.",
             )
-        if source.is_dir():
+        if same_root and source.is_dir():
             try:
                 target.relative_to(source)
             except ValueError:
@@ -516,13 +531,36 @@ class WorkspaceFileService:
                     400, "A directory cannot be moved into itself or one of its children."
                 )
         # A change of letter case alone names the same entry on Windows; that is a rename.
-        same_entry = os.path.normcase(str(target)) == os.path.normcase(str(source))
+        same_entry = same_root and os.path.normcase(str(target)) == os.path.normcase(str(source))
         if not same_entry and (target.exists() or target.is_symlink()):
             raise WorkspaceFileError(409, "A file or directory already exists at the destination.")
-        os.replace(source, target)
+        if not same_root:
+            self._reject_managed_path(source_root, source)
+            self._reject_managed_path(destination_root, destination)
+            if source.is_dir():
+                self._reject_reparse_entries(source_root, source)
+            elif self._is_reparse(source):
+                raise WorkspaceFileError(403, "The requested path contains a reparse point.")
+        try:
+            os.replace(source, target)
+        except OSError as error:
+            if same_root or error.errno != errno.EXDEV:
+                raise
+            if source.is_dir():
+                try:
+                    shutil.copytree(source, target, symlinks=False, copy_function=shutil.copy2)
+                except Exception:
+                    if target.exists() and not self._is_reparse(target):
+                        with contextlib.suppress(OSError):
+                            shutil.rmtree(target)
+                    raise
+                shutil.rmtree(source)
+            else:
+                shutil.copy2(source, target, follow_symlinks=False)
+                source.unlink()
         return WorkspaceFileEntryDto(
             name=target.name,
-            relative_path=target.relative_to(root).as_posix(),
+            relative_path=target.relative_to(destination_root).as_posix(),
             is_directory=target.is_dir(),
         )
 

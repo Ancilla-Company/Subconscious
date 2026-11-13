@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
@@ -216,11 +215,11 @@ final class _DesktopWebDashboardViewState
             child: DecoratedBox(
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(
-                // The browser tab strip already separates the page from the
-                // browser chrome, so the web header has no bottom rule.
-                border: kIsWeb
-                    ? null
-                    : Border(top: BorderSide(color: colors.outlineVariant)),
+                // Rule under the title/caption bar. This wide shell is only
+                // used by the desktop app and the full-width web app; the
+                // narrow mobile/extension clients use MobileDashboardView
+                // (its own app bar), so the rule belongs here unconditionally.
+                border: Border(top: BorderSide(color: colors.outlineVariant)),
               ),
               child: Row(
                 children: <Widget>[

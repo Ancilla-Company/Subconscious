@@ -1699,28 +1699,40 @@ class WebSocketSession:
         by_name = {tool.name: tool for tool in tools}
 
         async def run(name: str, arguments: dict[str, Any]) -> str:
-            tool = by_name.get(name)
-            if tool is None:
-                raise RuntimeError(f"The graph calls '{name}', which is not available to this agent.")
-            if getattr(tool, "takes_ctx", False):
-                raise RuntimeError(f"'{name}' needs the model's context and cannot run as a graph step.")
+            # A graph step never aborts the turn: any problem is reported as a terminal
+            # failed event and returned as a structured error so the graph moves on.
             call_id = uuid4().hex
             await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="pending",
                                        arguments=arguments))
+
+            async def failure(reason: str) -> str:
+                await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="failed",
+                                           arguments=arguments, error=reason))
+                return json.dumps({"status": "error", "tool": name, "error": reason})
+
+            tool = by_name.get(name)
+            if tool is None:
+                return await failure(f"The graph calls '{name}', which is not available to this agent.")
+            if getattr(tool, "takes_ctx", False):
+                return await failure(f"'{name}' needs the model's context and cannot run as a graph step.")
             try:
                 if getattr(tool, "requires_approval", False):
                     part = ToolCallPart(tool_name=name, args=arguments, tool_call_id=call_id)
                     if not await approve(part):
-                        raise RuntimeError(f"The call to '{name}' was not approved.")
+                        return await failure(f"The call to '{name}' was not approved.")
                 await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="in_progress",
                                            arguments=arguments))
                 output = tool.function(**arguments)
                 if inspect.isawaitable(output):
                     output = await output
-            except Exception as problem:
+            except asyncio.CancelledError:
                 await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="failed",
-                                           arguments=arguments, error=str(problem)))
+                                           arguments=arguments, error="The turn was interrupted."))
                 raise
+            except Exception as problem:
+                _LOG.warning("api.websocket._graph_tool_runner: graph tool %r failed; "
+                             "continuing with an error result", name, exc_info=True)
+                return await failure(str(problem) or problem.__class__.__name__)
             await emit(tool_call_event(tool_call_id=call_id, tool_name=name, status="completed",
                                        arguments=arguments, output=output))
             return output if isinstance(output, str) else json.dumps(output, default=str)

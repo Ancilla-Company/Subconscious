@@ -1,8 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Subconscious",
-  "description": "Compact Subconscious engine client.",
+  "short_name": "Subconscious",
+  "description": "Subconscious agentic browser extension client",
   "version": "0.1.0",
+  "author": "Ancilla",
+  "homepage_url": "https://subconscious.chat",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr0DvnvrXfmVk4a65EChcG5ING0b2H86nb2qnbh835sXu5h5y8WdWqMx2bMniYQ+pnHQfmc/udeJJrx7mwphHRTOqicKCsyNu06OUTQEhEfYnlIxCQNrKMqIGYsmIFmTQ2OmfK1KNzuDX3OMgNma6gud2l7St6BHZDuJXlgoSTepux5nOch7K+5qdiOBeqYo/Xt0/pXOwdJtq3oCZeP5Hcxyue76dUhKgYXRVACHbqQh4HixZiNGCjVTnXJph2Umqv7cjQK6XIpXMdAf2F3mCw7P2nGXXQQ1/mvGv/bRdGrXt3PqolA77+o/G6WLHZIVrQ5nc2i9ypQhiKNNVgw/vIwIDAQAB",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon-16.png",
@@ -10,9 +14,9 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
+  "background": { "service_worker": "background.js" },
   "action": {
-    "default_title": "Subconscious",
-    "default_popup": "popup.html",
+    "default_title": "Open Subconscious (side panel)",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",
@@ -24,6 +28,6 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "permissions": ["storage", "sidePanel", "tabs", "scripting"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"]
+  "permissions": ["storage", "sidePanel", "tabs", "scripting", "activeTab"],
+  "optional_host_permissions": ["<all_urls>"]
 }

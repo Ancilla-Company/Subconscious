@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from .config import EngineConfig, HiveConfig, remote_tools_from_mapping
+from .config import EngineConfig, Environment, HiveConfig, remote_tools_from_mapping
 
 _VERSION = 1
 _HIVE_KEYS = frozenset(field.name for field in fields(HiveConfig))
@@ -36,12 +36,21 @@ def default_config_path() -> Path:
     return EngineConfig(dev=environment_is_development()).resolved_data_directory / "config.yaml"
 
 
+def environment_from_env(default: Environment = Environment.production) -> Environment:
+    """Resolve the environment from ``SUBCONSCIOUS_ENV`` (production/development/demo)."""
+    return Environment.from_name(os.environ.get("SUBCONSCIOUS_ENV"), default)
+
+
 def environment_is_development(default: bool = False) -> bool:
-    """SUBCONSCIOUS_ENV=development selects dev mode; any other value is production."""
+    """Backwards-compatible helper: true for development and demo environments.
+
+    ``SUBCONSCIOUS_ENV=development`` or ``=demo`` both select a non-production
+    (``dev``) mode; any other value (or none) uses ``default``.
+    """
     value = os.environ.get("SUBCONSCIOUS_ENV")
     if value is None or not value.strip():
         return default
-    return value.strip().casefold() == "development"
+    return environment_from_env() is not Environment.production
 
 
 def load_configuration(path: Path | None) -> CommandConfiguration:
@@ -110,7 +119,12 @@ def show_configuration(path: Path | None, *, reveal_secrets: bool = False) -> st
     selected = path or default_config_path()
     configuration = load_configuration(selected)
     engine = asdict(configuration.engine)
-    engine = {key: str(value) if isinstance(value, Path) else value for key, value in engine.items()}
+    engine = {
+        key: value.value if isinstance(value, Environment)
+        else str(value) if isinstance(value, Path)
+        else value
+        for key, value in engine.items()
+    }
     engine["hive"] = {
         **engine["hive"],
         "stun_servers": list(configuration.engine.hive.stun_servers),
@@ -174,9 +188,11 @@ def environment_engine_overrides() -> dict[str, Any]:
         "subconscious_enabled": "SUBCONSCIOUS_SUBCONSCIOUS_ENABLED",
         "reflection_interval_seconds": "SUBCONSCIOUS_REFLECTION_INTERVAL_SECONDS",
     }
-    overrides = {key: _coerce_environment(key, os.environ[name]) for key, name in names.items() if name in os.environ}
+    overrides: dict[str, Any] = {
+        key: _coerce_environment(key, os.environ[name]) for key, name in names.items() if name in os.environ
+    }
     if os.environ.get("SUBCONSCIOUS_ENV", "").strip():
-        overrides["dev"] = environment_is_development()
+        overrides["environment"] = environment_from_env()
     return overrides
 
 
@@ -210,6 +226,12 @@ def _resolve_value(value: Any) -> Any:
 
 def _engine_from_mapping(values: dict[str, Any]) -> EngineConfig:
     converted = dict(values)
+    if converted.get("environment") is not None and not isinstance(
+        converted["environment"], Environment
+    ):
+        converted["environment"] = Environment.from_name(
+            str(converted["environment"]), Environment.production
+        )
     for key in ("data_directory", "conscious_graph", "subconscious_graph"):
         if converted.get(key) is not None:
             converted[key] = Path(str(converted[key])).expanduser()
@@ -231,6 +253,14 @@ def _validate_engine_values(values: dict[str, Any]) -> None:
             raise ConfigurationFileError(f"engine.{key} must be a boolean.")
     if "port" in values and (not isinstance(values["port"], int) or not 0 <= values["port"] <= 65535):
         raise ConfigurationFileError("engine.port must be an integer from 0 to 65535.")
+    if "environment" in values:
+        valid = {e.value for e in Environment}
+        value = values["environment"]
+        name = value.value if isinstance(value, Environment) else str(value).strip().casefold()
+        if name not in valid:
+            raise ConfigurationFileError(
+                f"engine.environment must be one of {', '.join(sorted(valid))}."
+            )
     for key in ("reflection_interval_seconds",):
         if key in values and (not isinstance(values[key], (int, float)) or values[key] < 0):
             raise ConfigurationFileError(f"engine.{key} must be a non-negative number.")

@@ -404,6 +404,9 @@ ALLOWED_HTTP = {
     ("GET", "/api/v1/threads/x/messages"),
     ("POST", "/api/v1/messages"),
     ("GET", "/api/v1/models"),
+    ("GET", "/api/v1/settings"),
+    ("PUT", "/api/v1/settings"),
+    ("DELETE", "/api/v1/settings"),
 }
 FRAMES = [
     "client.hello", "ping", "chat.send", "chat.cancel", "tool.approval.response",
@@ -457,7 +460,7 @@ def test_authz_matrix_every_real_route_per_role(tmp_path):
                     assert authz.authorize_http(role, method, path)
                     assert not authz.authorize_http(role, "PATCH", path)
             for denied in (
-                "/api/v1/account/login", "/api/v1/settings", "/api/v1/model-configurations",
+                "/api/v1/account/login", "/api/v1/model-configurations",
                 "/api/v1/tools", "/api/v1/rag/index", "/api/v1/hive/nodes", "/api/v1/hive/enroll",
                 "/api/v1/events", "/api/v1/hive/remote-tools",
                 "/api/v1/workspaces/x/files/directory", "/api/v1/workspaces/x/files/move",

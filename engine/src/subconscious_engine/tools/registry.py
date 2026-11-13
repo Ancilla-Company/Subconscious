@@ -5,16 +5,18 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
+import functools
+import inspect
 import operator
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, available_timezones
 
 import httpx
-from pydantic_ai import Tool
+from pydantic_ai import ModelRetry, Tool, UnexpectedModelBehavior
 from urllib.parse import quote
 
 from subconscious_engine.approval import ApprovalConfig, classify_operation
-from subconscious_engine.services.rag_service import WorkspaceRagService
+from subconscious_engine.services.rag_service import RagServiceError, WorkspaceRagService
 from subconscious_engine.services.workspace_files import WorkspaceFileService
 from subconscious_engine.tools.database_tools import database_tool_entries
 from subconscious_engine.tools.filesystem_tools import filesystem_tool_entries
@@ -92,6 +94,62 @@ def merge_tool_config(workspace_raw: str | None, thread_raw: str | None) -> str 
     return json.dumps(_deep_merge(baseline, parse(thread_raw))) if thread_raw else workspace_raw
 
 
+def _harden(name: str, function: ToolFunction) -> ToolFunction:
+    """Wrap a tool callable so an unexpected failure becomes a result, not a dead turn.
+
+    A tool that raises an ordinary exception would otherwise abort the whole model run
+    (and the graph that drives it), leaving the call stuck with no terminal event. Instead
+    we catch it and return ``{"status": "error", ...}``: pydantic-ai treats that as a normal
+    tool return, so the model always gets the failure and can continue the turn, and the UI
+    always receives a terminal ``failed`` event (``_ToolCallReporter`` renders this shape).
+
+    Control-flow exceptions are deliberately left to propagate:
+    ``asyncio.CancelledError`` (turn interruption/cancellation) and pydantic-ai's own
+    ``ModelRetry`` / ``UnexpectedModelBehavior`` (its retry machinery and limits).
+    """
+
+    message = ("tools.registry: tool %r failed; returning an error result so the "
+               "turn can continue")
+
+    def _error(problem: Exception) -> dict[str, Any]:
+        return {"status": "error", "error": str(problem) or problem.__class__.__name__}
+
+    if inspect.iscoroutinefunction(function):
+        @functools.wraps(function)
+        async def hardened_async(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await function(*args, **kwargs)
+            except (ModelRetry, UnexpectedModelBehavior):
+                raise
+            except Exception as problem:
+                _LOG.warning(message, name, exc_info=True)
+                return _error(problem)
+        return hardened_async
+
+    @functools.wraps(function)
+    def hardened(*args: Any, **kwargs: Any) -> Any:
+        try:
+            result = function(*args, **kwargs)
+        except (ModelRetry, UnexpectedModelBehavior):
+            raise
+        except Exception as problem:
+            _LOG.warning(message, name, exc_info=True)
+            return _error(problem)
+        if inspect.isawaitable(result):
+            async def settle() -> Any:
+                try:
+                    return await result
+                except (ModelRetry, UnexpectedModelBehavior):
+                    raise
+                except Exception as problem:
+                    _LOG.warning(message, name, exc_info=True)
+                    return _error(problem)
+            return settle()
+        return result
+
+    return hardened
+
+
 class ToolRegistry:
     def __init__(self) -> None:
         self._specs = self._build_specs()
@@ -129,7 +187,8 @@ class ToolRegistry:
             overrides: dict[str, Any] = overrides_value if isinstance(overrides_value, dict) else {}
             if overrides.get(spec.name, True) is False:
                 continue
-            tools.append(Tool(spec.factory(context), name=spec.name, description=spec.description,
+            tools.append(Tool(_harden(spec.name, spec.factory(context)), name=spec.name,
+                              description=spec.description,
                               requires_approval=approval.requires(spec.name)))
         return tools
 
@@ -140,10 +199,19 @@ class ToolRegistry:
 
         def search_knowledge_tool(context: ToolContext) -> ToolFunction:
             async def search_knowledge(query: str, mode: str = "hybrid",
-                                       limit: int = 8) -> list[dict[str, Any]]:
-                async with context.database.session() as session:
-                    return await context.rag.search(
-                        session, context.workspace_uuid, query, mode, limit)
+                                       limit: int = 8) -> Any:
+                try:
+                    async with context.database.session() as session:
+                        return await context.rag.search(
+                            session, context.workspace_uuid, query, mode, limit)
+                except RagServiceError as error:
+                    # The embedding model is missing or RAG is otherwise unavailable for
+                    # this workspace. Report the failure as a tool result so the model can
+                    # recover and finish the turn, instead of raising and killing it.
+                    _LOG.warning(
+                        "tools.registry.search_knowledge: RAG search unavailable; "
+                        "returning an error result so the turn can continue", exc_info=True)
+                    return {"status": "error", "error": str(error)}
             return search_knowledge
 
         def list_context_files_tool(context: ToolContext) -> ToolFunction:

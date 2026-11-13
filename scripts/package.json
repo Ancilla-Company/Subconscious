@@ -1,0 +1,14 @@
+{
+  "name": "subconscious-scripts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Automation scripts for the Subconscious monorepo (store screenshots, etc.).",
+  "type": "module",
+  "scripts": {
+    "screenshots": "node screenshots/capture.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "playwright": "^1.65.0"
+  }
+}

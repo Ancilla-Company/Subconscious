@@ -2,17 +2,45 @@
 .SYNOPSIS
   Builds apps/unified_app for the web and embeds it in apps/chromium_extension/app/.
 
+.DESCRIPTION
+  By default this performs the in-place build: the Flutter web app is embedded in
+  apps/chromium_extension/app/ and popup.html/sidepanel.html are generated in the
+  extension root, so `chrome://extensions -> Load unpacked -> apps/chromium_extension`
+  (and the --load-extension launch configs) keep working. This is the original method
+  used for local loading and the Chrome Web Store upload; it is never removed.
+
+  -Package additionally assembles a complete, self-contained copy of the extension
+  (static shell + generated app/ + pages) into a flavour-specific folder so the
+  flavours never clobber each other:
+    dev        -> build/extension/dev
+    demo       -> build/extension/demo
+    production -> build/extension/prod
+  -Zip implies -Package and compresses the packaged folder into a single .zip
+  (build/extension/subconscious-extension-<flavour>-<version>.zip), the format the
+  Microsoft Edge Add-ons gallery expects.
+
 .PARAMETER ServerUrl
   Subconscious server URL baked into the build (default https://api.subconscious.chat).
 .PARAMETER Dev
   Dev build: engine dev mode on port 51515, server http://127.0.0.1:5050/ (mirrors the 'GUI (Web)' launch config).
+.PARAMETER Demo
+  Demo build: wired to the demo engine on port 51513 with the fixed demo token,
+  so the extension auto-connects to the committed demo data for store
+  screenshots. Mutually exclusive with -Dev.
 .PARAMETER SkipBuild
   Reuse apps/unified_app/build/web (only copy, generate pages and verify).
+.PARAMETER Package
+  Also assemble a complete extension into a flavour-specific folder (build/extension/dev or build/extension/prod).
+.PARAMETER Zip
+  Implies -Package; also produce a .zip of the packaged folder for the Edge Add-ons gallery.
 #>
 param(
   [string]$ServerUrl = 'https://api.subconscious.chat',
   [switch]$Dev,
-  [switch]$SkipBuild
+  [switch]$Demo,
+  [switch]$SkipBuild,
+  [switch]$Package,
+  [switch]$Zip
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -21,8 +49,19 @@ $ext = Join-Path $root 'apps/chromium_extension'
 $out = Join-Path $ext 'app'
 $webOut = Join-Path $appDir 'build/web'
 
+if ($Dev -and $Demo) { throw 'Use either -Dev or -Demo, not both.' }
+
 $defines = @('--dart-define=SUBCONSCIOUS_EXTENSION=true')
-if ($Dev) {
+if ($Demo) {
+  # Point the extension straight at the demo engine (explicit endpoint + token
+  # win over discovery/pairing in main.dart), so it auto-connects to the
+  # committed demo data with no account or manual pairing.
+  $defines += '--dart-define=SUBCONSCIOUS_ENGINE_DEV=true'
+  $defines += '--dart-define=SUBCONSCIOUS_ENGINE_PORT=51513'
+  $defines += '--dart-define=SUBCONSCIOUS_ENGINE_URL=http://127.0.0.1:51513/api/v1/'
+  $defines += '--dart-define=SUBCONSCIOUS_ENGINE_TOKEN=subconscious-demo-token'
+  $defines += '--dart-define=SUBCONSCIOUS_SERVER_URL=http://127.0.0.1:5050/'
+} elseif ($Dev) {
   $defines += '--dart-define=SUBCONSCIOUS_ENGINE_DEV=true'
   $defines += '--dart-define=SUBCONSCIOUS_ENGINE_PORT=51515'
   $defines += '--dart-define=SUBCONSCIOUS_SERVER_URL=http://127.0.0.1:5050/'
@@ -87,6 +126,9 @@ function New-Page([string]$mode) {
 "@
 }
 # GENERATED pages: <base href="app/"> makes Flutter resolve assets under app/; host scripts use root-absolute paths.
+# sidepanel.html is the real UI: the toolbar icon opens the side panel directly (background.js +
+# the action has no default_popup). popup.html is still generated so the popup path is a one-line
+# manifest change away, but it is not wired to the action by default.
 Set-Content -Encoding utf8 (Join-Path $ext 'popup.html') (New-Page 'popup')
 Set-Content -Encoding utf8 (Join-Path $ext 'sidepanel.html') (New-Page 'panel')
 
@@ -95,6 +137,14 @@ $problems = @()
 foreach ($p in 'popup.html', 'sidepanel.html') {
   $h = Get-Content -Raw (Join-Path $ext $p)
   if ($h -match '<script(?![^>]*\bsrc=)[^>]*>') { $problems += "$p has an inline <script>" }
+}
+# The side-panel-on-click behaviour needs the service worker the manifest declares.
+$mf = Get-Content -Raw (Join-Path $ext 'manifest.json') | ConvertFrom-Json
+$sw = $mf.background.service_worker
+if ($sw) {
+  if (-not (Test-Path (Join-Path $ext $sw))) { $problems += "manifest background.service_worker '$sw' is missing" }
+} else {
+  Write-Warning 'manifest has no background.service_worker; the toolbar icon will not open the side panel directly'
 }
 $remote = @{}
 $textFiles = Get-ChildItem -Recurse -File $out | Where-Object { $_.Extension -in '.js', '.html', '.css', '.json', '.mjs' }
@@ -125,3 +175,43 @@ $size = (Get-ChildItem -Recurse -File $out | Measure-Object Length -Sum).Sum
 Write-Host ("app/ size: {0:N1} MB" -f ($size / 1MB))
 if ($problems.Count) { $problems | ForEach-Object { Write-Error $_ }; exit 1 }
 Write-Host 'Extension build OK. Load apps/chromium_extension as an unpacked extension.'
+
+# ---- flavour-specific packaging (optional) ----
+# The in-place build above is the original method and is left untouched. Packaging assembles a
+# complete, self-contained extension into a per-flavour folder so dev and prod never collide.
+if ($Package -or $Zip) {
+  $flavour = if ($Demo) { 'demo' } elseif ($Dev) { 'dev' } else { 'prod' }
+  $pkgRoot = Join-Path $root 'build/extension'
+  $pkgDir = Join-Path $pkgRoot $flavour
+  if (Test-Path $pkgDir) { Remove-Item -Recurse -Force $pkgDir }
+  New-Item -ItemType Directory -Force $pkgDir | Out-Null
+
+  # Static shell: everything in apps/chromium_extension except the git-ignored build artefacts
+  # and local-only profiles/screenshots. app/ and the generated pages are copied explicitly below.
+  $exclude = @('app', '.test-profile', 'screenshots')
+  Get-ChildItem -Force $ext | Where-Object { $_.Name -notin $exclude } | ForEach-Object {
+    Copy-Item -Recurse -Force $_.FullName (Join-Path $pkgDir $_.Name)
+  }
+  # Generated Flutter web build.
+  Copy-Item -Recurse -Force $out (Join-Path $pkgDir 'app')
+
+  # Drop test-only files that have no place in a published package.
+  foreach ($rel in 'tools/redact.test.mjs', 'tools/testpage.html') {
+    $p = Join-Path $pkgDir $rel
+    if (Test-Path $p) { Remove-Item -Force $p }
+  }
+
+  $pkgSize = (Get-ChildItem -Recurse -File $pkgDir | Measure-Object Length -Sum).Sum
+  Write-Host ("Packaged $flavour extension -> $pkgDir ({0:N1} MB)" -f ($pkgSize / 1MB))
+
+  if ($Zip) {
+    $manifest = Get-Content -Raw (Join-Path $pkgDir 'manifest.json') | ConvertFrom-Json
+    $version = $manifest.version
+    $zipPath = Join-Path $pkgRoot ("subconscious-extension-$flavour-$version.zip")
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    # Zip the folder contents (manifest.json at the archive root), as the Edge/Chrome galleries expect.
+    Compress-Archive -Path (Join-Path $pkgDir '*') -DestinationPath $zipPath -Force
+    $zipSize = (Get-Item $zipPath).Length
+    Write-Host ("Zipped $flavour extension -> $zipPath ({0:N1} MB)" -f ($zipSize / 1MB))
+  }
+}

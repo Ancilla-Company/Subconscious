@@ -724,6 +724,85 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     }
   }
 
+  /// Accepts an image pasted or inserted into the composer (via the text
+  /// field's content-insertion hook) and adds it as an attachment, running the
+  /// same validation, limits and storage as a file picked with [_pickAttachments].
+  Future<void> _acceptInsertedImage(Uint8List bytes, String mediaType) async {
+    if (_isAttaching || bytes.isEmpty) return;
+    final String extension = _imageExtensionFor(mediaType);
+    // Pasted images have no file name, so make a stable, readable one.
+    final String name =
+        'pasted-image-${DateTime.now().millisecondsSinceEpoch}$extension';
+    try {
+      setState(() => _isAttaching = true);
+      final ModelInfo? model = _activeModel;
+      final String? problem = attachmentProblem(
+        fileName: name,
+        mediaType: mediaType,
+        model: model?.capabilities,
+        modelName: model?.name,
+        canTranscribe: _voice.canDictate,
+      );
+      if (problem != null) {
+        if (mounted) _showErrorToast(context, problem);
+        return;
+      }
+      if (_attachments.length >= _limits.maxAttachments) {
+        throw StateError(
+          'A message can contain at most ${_limits.maxAttachments} '
+          'attachments.',
+        );
+      }
+      final int limit = _limits.limitFor(mediaType);
+      if (bytes.length > limit) {
+        if (mounted) {
+          _showErrorToast(
+            context,
+            'The pasted image is ${formatByteSize(bytes.length)}, over the '
+            '${formatByteSize(limit)} limit for '
+            '${MediaLimits.kindOf(mediaType)} files.',
+          );
+        }
+        return;
+      }
+      final int inlineBytes = _attachments.fold<int>(
+        0,
+        (int total, ChatAttachment item) =>
+            total + (item.isUploaded ? 0 : item.size),
+      );
+      final ChatAttachment stored = await _storeAttachment(
+        id: 'attachment-${DateTime.now().microsecondsSinceEpoch}-'
+            '${_attachments.length}',
+        name: name,
+        mediaType: mediaType,
+        bytes: bytes,
+        inlineBytesSoFar: inlineBytes,
+      );
+      if (mounted) {
+        setState(
+          () => _attachments = <ChatAttachment>[..._attachments, stored],
+        );
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        _showErrorToast(context, "Couldn't attach the pasted image: $error");
+      }
+    } finally {
+      if (mounted) setState(() => _isAttaching = false);
+    }
+  }
+
+  /// The file extension for a pasted image's media type, defaulting to `.png`
+  /// (what most platforms put on the clipboard).
+  static String _imageExtensionFor(String mediaType) =>
+      switch (mediaType.toLowerCase()) {
+        'image/jpeg' || 'image/jpg' => '.jpg',
+        'image/gif' => '.gif',
+        'image/webp' => '.webp',
+        'image/bmp' => '.bmp',
+        _ => '.png',
+      };
+
   /// Removes uploads that were never sent, so the engine does not keep them.
   void _discardUploads(Iterable<ChatAttachment> items) {
     for (final ChatAttachment item in items) {
@@ -1144,6 +1223,8 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                     onAgentSelected: _selectMentionedAgent,
                     onAddAttachment: () => unawaited(_pickAttachments()),
                     onRemoveAttachment: _removeAttachment,
+                    onPasteImage: (Uint8List bytes, String mediaType) =>
+                        unawaited(_acceptInsertedImage(bytes, mediaType)),
                     executorPicker: widget.executors == null
                         ? null
                         : ExecutorPicker(
@@ -1784,6 +1865,7 @@ final class _Composer extends StatelessWidget {
     required this.onAgentSelected,
     required this.onAddAttachment,
     required this.onRemoveAttachment,
+    required this.onPasteImage,
     required this.onModelSelected,
     required this.onSend,
     required this.onStop,
@@ -1817,6 +1899,10 @@ final class _Composer extends StatelessWidget {
   final bool isAttaching;
   final VoidCallback onAddAttachment;
   final ValueChanged<String> onRemoveAttachment;
+
+  /// Called with an image's bytes and media type when one is pasted or inserted
+  /// into the text field, so it can be added as an attachment.
+  final void Function(Uint8List bytes, String mediaType) onPasteImage;
   final ValueChanged<String> onModelSelected;
   final VoidCallback onSend;
   final VoidCallback onStop;
@@ -1979,6 +2065,24 @@ final class _Composer extends StatelessWidget {
               minLines: 3,
               maxLines: 6,
               keyboardType: TextInputType.multiline,
+              // Lets an image pasted or inserted into the field arrive as bytes
+              // (mobile IME rich paste and platforms that deliver inserted
+              // content), which become an attachment like a picked file.
+              contentInsertionConfiguration: ContentInsertionConfiguration(
+                allowedMimeTypes: const <String>[
+                  'image/png',
+                  'image/jpeg',
+                  'image/gif',
+                  'image/webp',
+                  'image/bmp',
+                ],
+                onContentInserted: (KeyboardInsertedContent content) {
+                  final Uint8List? data = content.data;
+                  if (data != null && data.isNotEmpty) {
+                    onPasteImage(data, content.mimeType);
+                  }
+                },
+              ),
               // Enter is handled above; this stops the platform IME from also
               // inserting a line break on mobile soft keyboards.
               textInputAction: TextInputAction.newline,

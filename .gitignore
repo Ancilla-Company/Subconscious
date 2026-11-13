@@ -29,3 +29,6 @@ continue.txt
 
 # Flutter web build embedded in the extension (scripts/build_extension.ps1)
 apps/chromium_extension/app/
+
+# Scripts
+scripts/node_modules/

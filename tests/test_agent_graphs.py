@@ -252,6 +252,55 @@ def test_a_whole_turn_follows_the_agents_graph_including_a_tool_step(tmp_path):
     run(scenario())
 
 
+def test_a_failing_tool_step_does_not_abort_the_graph(tmp_path):
+    async def scenario():
+        manager = _Manager()
+        engine = await _engine(tmp_path, manager)
+        database, app, _ = await turn_fixture(tmp_path, graph=engine)
+        try:
+            # The tool node names a tool that is not available to this agent: the graph tool
+            # runner cannot run it and must report a failure without aborting the turn.
+            workflow = validate_agent_graph({
+                "schema_version": 1, "graph_id": "agent.broken", "kind": "foreground",
+                "entry_node": "fetch",
+                "nodes": [
+                    {"id": "fetch", "type": "tool", "tool": "no_such_tool", "arguments": {},
+                     "transitions": [{"target": "report"}]},
+                    {"id": "report", "type": "llm", "stream": True, "tools": [],
+                     "system_prompt": "Report on: {{ state.last_output }}",
+                     "transitions": [{"target": "done"}]},
+                    {"id": "done", "type": "end", "transitions": []}]})
+            async with database.session() as session:
+                workspace = await session.scalar(select(Workspace))
+                session.add(AgentRecord(
+                    uuid="agent-1", name="smith", instructions="You are smith.",
+                    workspace_id=workspace.id, graph_config=normalize(workflow)))
+                await session.commit()
+
+            session = WebSocketSession(TurnSocket(app))
+            outcome = await session._run_turn(
+                "t1", {"content": "go", "workspace_uuid": "ws", "agent_uuid": "agent-1"})
+
+            # The turn finished rather than dying on the tool failure.
+            assert outcome == ("done", None), session.socket.sent
+            # Every node still ran, including the one after the failed tool step.
+            nodes = [f["data"]["node_id"] for f in session.socket.sent
+                     if f["type"] == "agui.event" and f["data"].get("type") == "node.started"]
+            assert nodes == ["fetch", "report", "done"]
+            # The failed step got a terminal failed event (no stuck card).
+            calls = [f["data"] for f in session.socket.sent if f["type"] == "chat.tool_call"]
+            assert calls and calls[-1]["tool_name"] == "no_such_tool"
+            assert calls[-1]["status"] == "failed" and calls[-1]["error"]
+            # The next node still received the failed step's structured error as its input.
+            assert manager.prompts[0].startswith("Report on: ")
+            assert "error" in manager.prompts[0]
+        finally:
+            await app.state.configured_tools.close()
+            await database.close()
+
+    run(scenario())
+
+
 # --- the assistant's tools ---------------------------------------------------------------------
 
 

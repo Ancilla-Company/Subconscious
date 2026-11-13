@@ -2,11 +2,53 @@
 
 import os
 import sys
+from enum import Enum
 from pathlib import Path
 from dataclasses import dataclass
 
 
 REMOTE_TOOL_MODES = ("off", "ask", "allow")
+
+
+class Environment(str, Enum):
+    """Which environment the engine runs as.
+
+    ``production`` is the default (port 51516, generated token, the plain
+    ``Subconscious`` data directory). ``development`` is the local dev engine
+    (port 51515, the stable ``subconscious-dev-token``, a ``-dev`` data
+    directory). ``demo`` is a self-contained showcase environment (port 51513,
+    the stable ``subconscious-demo-token``, a ``-demo`` data directory) used to
+    run the app against committed, fake demo data without touching a real
+    account or a dev/prod engine.
+    """
+
+    production = "production"
+    development = "development"
+    demo = "demo"
+
+    @classmethod
+    def from_name(cls, value: str | None, default: "Environment") -> "Environment":
+        """Parse a SUBCONSCIOUS_ENV-style value, tolerating common aliases."""
+        if value is None or not value.strip():
+            return default
+        text = value.strip().casefold()
+        aliases = {
+            "production": cls.production,
+            "prod": cls.production,
+            "development": cls.development,
+            "dev": cls.development,
+            "demo": cls.demo,
+        }
+        return aliases.get(text, cls.production)
+
+    @property
+    def data_directory_suffix(self) -> str:
+        """Suffix appended to the base data directory name for this environment."""
+        return {
+            Environment.production: "",
+            Environment.development: "-dev",
+            Environment.demo: "-demo",
+        }[self]
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,11 +170,16 @@ class HiveConfig:
 
 @dataclass(frozen=True, slots=True)
 class EngineConfig:
-    # None selects the mode default (51516 production, 51515 development);
-    # 0 requests an ephemeral port.
+    # None selects the mode default (51516 production, 51515 development,
+    # 51513 demo); 0 requests an ephemeral port.
     port: int | None = None
     api: bool = True
+    # ``dev`` is kept for backwards compatibility: it is true for both the
+    # development and demo environments (both use stable credentials and debug
+    # logging). ``environment`` is the authority; when only ``dev`` is passed
+    # (older callers) it is treated as the development environment.
     dev: bool = False
+    environment: Environment = Environment.production
     gui: bool = False
     tui: bool = False
     headless: bool = False
@@ -152,6 +199,24 @@ class EngineConfig:
     # Set for secondary profile instances; `data_directory` is then used exactly as given.
     profile_id: str | None = None
     root_directory: Path | None = None
+
+    def __post_init__(self) -> None:
+        # Reconcile the legacy ``dev`` flag with ``environment`` so both stay
+        # consistent whichever one a caller set. ``environment`` wins when it is
+        # non-default; otherwise a bare ``dev=True`` means the development env.
+        if self.environment is not Environment.production:
+            object.__setattr__(self, "dev", self.environment is not Environment.production)
+        elif self.dev:
+            object.__setattr__(self, "environment", Environment.development)
+        # ``dev`` is true for every non-production environment (dev and demo
+        # both use stable tokens and debug logging).
+        object.__setattr__(
+            self, "dev", self.environment is not Environment.production
+        )
+
+    @property
+    def is_demo(self) -> bool:
+        return self.environment is Environment.demo
 
     @property
     def resolved_hive_server_url(self) -> str:
@@ -212,4 +277,5 @@ class EngineConfig:
             base = (
                 Path(xdg_config_home) if xdg_config_home else Path.home() / ".config"
             ) / "subconscious"
-        return Path(f"{base}-dev") if self.dev else base
+        suffix = self.environment.data_directory_suffix
+        return Path(f"{base}{suffix}") if suffix else base

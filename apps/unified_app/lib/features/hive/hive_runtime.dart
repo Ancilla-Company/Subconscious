@@ -1194,6 +1194,9 @@ final class HiveRuntime extends ChangeNotifier implements ExecutorDirectory {
       return;
     }
     await hive.revoke(node);
+    // Re-read the directory so the removed device leaves the list now, rather
+    // than relying solely on the nodeViews stream to emit.
+    await refresh();
   }
 
   /// Asks the local engine to back up and clear its local hive bookkeeping

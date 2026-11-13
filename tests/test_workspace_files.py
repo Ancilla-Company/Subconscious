@@ -182,16 +182,16 @@ def test_move_can_rename_in_place_and_still_moves_between_folders(tmp_path):
     (root / "sub").mkdir(parents=True)
     (root / "a.txt").write_text("x")
 
-    moved = service._move_sync(root, "a.txt", "sub")
+    moved = service._move_sync(root, "a.txt", root, "sub")
     assert moved.relative_path == "sub/a.txt"
 
-    renamed = service._move_sync(root, "sub/a.txt", "sub", "b.txt")
+    renamed = service._move_sync(root, "sub/a.txt", root, "sub", "b.txt")
     assert renamed.relative_path == "sub/b.txt"
     assert (root / "sub" / "b.txt").read_text() == "x"
     assert not (root / "sub" / "a.txt").exists()
 
     # A change of letter case alone is a rename, not a clash with itself.
-    assert service._move_sync(root, "sub/b.txt", "sub", "B.txt").name == "B.txt"
+    assert service._move_sync(root, "sub/b.txt", root, "sub", "B.txt").name == "B.txt"
 
 
 def test_rename_rejects_bad_names_and_clashes(tmp_path):
@@ -202,11 +202,11 @@ def test_rename_rejects_bad_names_and_clashes(tmp_path):
     (root / "b.txt").write_text("b")
 
     for bad in ("", "..", "x/y", "x\\y", "a:b", "trailing."):
-        assert_error(400, lambda bad=bad: service._move_sync(root, "a.txt", "", bad))
-    assert_error(400, lambda: service._move_sync(root, "a.txt", "", "a.txt"), "same")
-    assert_error(409, lambda: service._move_sync(root, "a.txt", "", "b.txt"))
+        assert_error(400, lambda bad=bad: service._move_sync(root, "a.txt", root, "", bad))
+    assert_error(400, lambda: service._move_sync(root, "a.txt", root, "", "a.txt"), "same")
+    assert_error(409, lambda: service._move_sync(root, "a.txt", root, "", "b.txt"))
     # A plain move into the folder it is already in is still refused.
-    assert_error(400, lambda: service._move_sync(root, "a.txt", ""), "already")
+    assert_error(400, lambda: service._move_sync(root, "a.txt", root, ""), "already")
 
 
 def test_delete_removes_files_and_whole_directories(tmp_path):
@@ -373,3 +373,29 @@ def test_copy_works_between_two_roots_of_one_workspace(tmp_path):
     assert again.relative_path == "a Copy.md"
     again2 = service._copy_sync(first, "notes/a.md", second, "")
     assert again2.relative_path == "a Copy 2.md"
+
+
+def test_move_works_between_two_roots_of_one_workspace(tmp_path):
+    service = WorkspaceFileService(None)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    (first / "notes").mkdir(parents=True)
+    second.mkdir()
+    (first / "notes" / "a.md").write_text("alpha", encoding="utf-8")
+
+    moved = service._move_sync(first, "notes/a.md", second, "")
+    assert moved.relative_path == "a.md"
+    assert (second / "a.md").read_text(encoding="utf-8") == "alpha"
+    assert not (first / "notes" / "a.md").exists()
+
+    (first / "tree" / "child").mkdir(parents=True)
+    (first / "tree" / "child" / "b.md").write_text("beta", encoding="utf-8")
+    moved_dir = service._move_sync(first, "tree", second, "")
+    assert moved_dir.relative_path == "tree"
+    assert (second / "tree" / "child" / "b.md").read_text(encoding="utf-8") == "beta"
+    assert not (first / "tree").exists()
+
+    # A name already taken at the destination is still a collision across roots.
+    (first / "clash.md").write_text("one", encoding="utf-8")
+    (second / "clash.md").write_text("two", encoding="utf-8")
+    assert_error(409, lambda: service._move_sync(first, "clash.md", second, ""))

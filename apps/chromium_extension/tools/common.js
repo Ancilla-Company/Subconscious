@@ -51,12 +51,32 @@ export async function requestSiteAccess(origin) {
   }
 }
 
-/** Throws a readable Error unless the tab is scriptable and site access is granted. */
+/** True when `tab` is the active tab of the focused window (covered by the "activeTab" permission). */
+export async function isActiveTab(tab) {
+  if (!tab || !Number.isInteger(tab.id)) return false;
+  try {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    return !!active && active.id === tab.id;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Throws a readable Error unless the tab is scriptable and access is available.
+ * Access comes from one of: an already-granted host permission, the "activeTab" grant
+ * (the tab the user is on when they open the extension), or an on-demand host grant
+ * requested here inside the user gesture. We only prompt for a persistent grant when
+ * activeTab cannot already cover the injection, so a first action on the current tab
+ * does not ask the user to grant a whole origin.
+ */
 export async function ensureAccess(tab) {
   const why = restrictedReason(tab.url);
   if (why) throw new Error(why);
   const origin = originOf(tab.url);
   if (await hasSiteAccess(origin)) return origin;
+  // activeTab covers the active tab without a persistent origin grant.
+  if (await isActiveTab(tab)) return origin;
   if (await requestSiteAccess(origin)) return origin;
   throw new Error(`Grant access to ${origin} in the extension (Site access)`);
 }

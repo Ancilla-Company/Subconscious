@@ -3486,12 +3486,17 @@ final class DashboardController extends ChangeNotifier {
     required int destinationRootIndex,
     required String destinationPath,
   }) {
-    if (isMovingWorkspaceNode || sourceRootIndex != destinationRootIndex) {
-      return false;
-    }
+    if (isMovingWorkspaceNode) return false;
     final String source = sourcePath.replaceAll('\\', '/');
     final String destination = destinationPath.replaceAll('\\', '/');
-    if (source.isEmpty || destination == _parentDirectory(source)) return false;
+    if (source.isEmpty) return false;
+    // The checks below guard against no-op drops (dropping onto its own
+    // parent, or a directory into itself/its own descendant). Those only
+    // make sense when source and destination share a root; across roots
+    // the same path string refers to an unrelated location, so any drop
+    // there is a real move.
+    if (sourceRootIndex != destinationRootIndex) return true;
+    if (destination == _parentDirectory(source)) return false;
     return !sourceIsDirectory ||
         (destination != source && !destination.startsWith('$source/'));
   }
@@ -3503,7 +3508,7 @@ final class DashboardController extends ChangeNotifier {
     required int destinationRootIndex,
     required String destinationPath,
   }) async {
-    if (isMovingWorkspaceNode || sourceRootIndex != destinationRootIndex) {
+    if (isMovingWorkspaceNode) {
       return;
     }
     final Workspace? workspace = _filesWorkspace;

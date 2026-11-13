@@ -48,6 +48,27 @@ abstract final class AppClient {
     AppClientKind.native => defaultTargetPlatform.name,
   };
 
+  /// A stable id for this client's form factor, used to scope per-client
+  /// settings (theme, layout, drafts) so each surface keeps its own. Native
+  /// builds split mobile from desktop; web and the browser extension are their
+  /// own factors. The terminal client is a separate app and scopes itself as
+  /// `tui`.
+  static String get formFactor => switch (kind) {
+    AppClientKind.browserExtension => 'browser',
+    AppClientKind.web => 'web',
+    AppClientKind.native =>
+      switch (defaultTargetPlatform) {
+        TargetPlatform.android || TargetPlatform.iOS => 'mobile',
+        _ => 'desktop',
+      },
+  };
+
+  /// True when this client shows desktop-style layout controls (sidebar
+  /// position, panel configuration). Mobile and the browser extension do not:
+  /// those controls do not apply and only confuse their users.
+  static bool get showsLayoutSettings =>
+      formFactor == 'desktop' || formFactor == 'web';
+
   /// True for clients that come and go (a browser tab, an extension popup).
   static bool get isTransient => kind != AppClientKind.native;
 

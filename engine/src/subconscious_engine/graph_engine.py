@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+import json
 from time import perf_counter
 import traceback
 from pathlib import Path
@@ -222,11 +223,18 @@ class GraphEngine:
             try:
                 output = await tool_node_executor(node.tool, arguments)
                 status = "SUCCESS"
+            except asyncio.CancelledError:
+                status = "ABORTED"
+                raise
             except Exception as exc:
-                output = ""
+                # One failed tool node must not abort the whole graph: record the failure
+                # and hand a structured error to the next node so the run continues.
+                _LOG.warning("graph_engine.GraphEngine.execute_tool: tool node %r failed; "
+                             "continuing the graph with an error result", node.tool, exc_info=True)
                 status = "FAILED"
                 error = "".join(traceback.format_exception(exc))
-                raise
+                output = json.dumps({"status": "error", "tool": node.tool,
+                                     "error": str(exc) or exc.__class__.__name__})
             finally:
                 if telemetry is not None:
                     telemetry.node_traces.append(NodeTrace(

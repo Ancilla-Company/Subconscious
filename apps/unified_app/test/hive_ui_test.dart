@@ -494,5 +494,95 @@ void main() {
         '/auth/email/login',
       ], reason: 'no device registration or directory fetch');
     });
+
+    testWidgets(
+      'Remove deletes an offline device and it leaves the list',
+      (WidgetTester tester) async {
+        final HiveRuntime runtime = await signedIn(<http.Request>[]);
+        final AccountController account = accountFor(runtime)
+          ..status = AccountStatus.authenticated;
+        final List<http.Request> engineRequests = <http.Request>[];
+        // The engine lists the local node plus an offline Phone until the Phone
+        // is deleted, after which the re-read omits it.
+        bool phoneRemoved = false;
+        Map<String, dynamic> node(
+          String id,
+          String name,
+          String kind,
+          String platform, {
+          required bool local,
+          required bool online,
+        }) => <String, dynamic>{
+          'id': id,
+          'name': name,
+          'kind': kind,
+          'platform': platform,
+          'status': 'active',
+          'trusted': true,
+          'local': local,
+          'online': online,
+        };
+        runtime.hasLocalFullNode = true;
+        runtime.localEngineClient = () async => RestEngineClient(
+          baseUri: Uri.parse('http://engine.test/api/v1/'),
+          token: 't',
+          client: MockClient((http.Request r) async {
+            engineRequests.add(r);
+            if (r.method == 'DELETE' &&
+                r.url.path == '/api/v1/hive/nodes/n_phone') {
+              phoneRemoved = true;
+              return http.Response('', 204);
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'state': 'running',
+                'nodes': <Map<String, dynamic>>[
+                  node('n_eng', 'Laptop', 'engine', 'windows',
+                      local: true, online: true),
+                  if (!phoneRemoved)
+                    node('n_phone', 'Phone', 'thin', 'android',
+                        local: false, online: false),
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        await runtime.signIn(email: 'a@b.c', password: 'password1');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: DevicesSection(account: account),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Phone'), findsOneWidget);
+
+        // Remove is offered for the offline Phone (an online device cannot be
+        // removed from here). Confirm the dialog.
+        await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+        await tester.pumpAndSettle();
+
+        expect(
+          engineRequests.any(
+            (http.Request r) =>
+                r.method == 'DELETE' &&
+                r.url.path == '/api/v1/hive/nodes/n_phone',
+          ),
+          isTrue,
+          reason: 'Remove issues the revoke/delete to the engine',
+        );
+        expect(
+          find.text('Phone'),
+          findsNothing,
+          reason: 'the removed device leaves the list after the refresh',
+        );
+      },
+    );
   });
 }

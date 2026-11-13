@@ -73,6 +73,47 @@ flutter analyze
 python -m pytest
 ```
 
+## Build output paths
+
+All paths are relative to the repository root. The build directories (`build/`, `apps/unified_app/build/`, `apps/chromium_extension/app/`) are generated and git-ignored.
+
+### Chromium extension (`scripts/build_extension.ps1`)
+
+Each flavour builds into its own self-contained folder, so loading one flavour as an unpacked extension is never clobbered by the next flavour's build.
+
+| Build | Output path |
+| --- | --- |
+| Loadable unpacked extension (dev) | `build/extension/dev/` |
+| Loadable unpacked extension (demo) | `build/extension/demo/` |
+| Loadable unpacked extension (production) | `build/extension/prod/` |
+| Zipped for Edge Add-ons gallery | `build/extension/subconscious-extension-<flavour>-<version>.zip` |
+| In-place base build (intermediate) | `apps/chromium_extension/app/` (plus generated `apps/chromium_extension/popup.html` and `sidepanel.html`) |
+| Intermediate Flutter web build | `apps/unified_app/build/web/` |
+
+### Android (`apps/unified_app`)
+
+| Build | Output path |
+| --- | --- |
+| Standalone APK (release) | `apps/unified_app/build/app/outputs/flutter-apk/app-release.apk` |
+| App Bundle / AAB (release) | `apps/unified_app/build/app/outputs/bundle/release/app-release.aab` |
+
+### Windows desktop packaging
+
+| Build | Output path |
+| --- | --- |
+| Engine (PyInstaller) | `build/packaging/pyinstaller/engine/` (`subconscious.exe` + `subconscious-desktop.exe`); work dir `build/packaging/pyinstaller-work/` |
+| Flutter Windows GUI (release) | `apps/unified_app/build/windows/x64/runner/Release/` |
+| TUI (Dart exe) | `build/packaging/tui/subconscious-tui.exe` |
+| MSIX package | `build/packaging/Subconscious-<version>.msix` |
+| MSIX layout (intermediate) | `build/packaging/msix-layout/` |
+| Dev signing cert | `build/packaging/dev-cert/dev.pfx` |
+
+### Live test stack
+
+| Artifact | Output path |
+| --- | --- |
+| Live stack descriptor | `build/live-stack/stack.json` |
+
 ## Configuration
 
 See [engine/README.md](engine/README.md) for the YAML configuration, account sessions, and the API surface.

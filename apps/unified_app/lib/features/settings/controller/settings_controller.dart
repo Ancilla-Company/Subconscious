@@ -4,6 +4,8 @@ import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../app_client.dart';
+
 enum MainPanelDestination { utility, workspace, agent, files, plugins, settings }
 
 enum SettingsPage { general, models, tools, skills, plugins, account, about }
@@ -62,7 +64,10 @@ final class DashboardSettingsController extends ChangeNotifier {
   /// Installing a plugin may download and extract a zip, so it gets a longer
   /// budget than an ordinary request.
   static const Duration installTimeout = Duration(seconds: 60);
-  static const String settingsClient = 'flutter';
+  /// Settings are scoped to this client's form factor (`desktop`, `web`,
+  /// `mobile`, `browser`), so each surface keeps its own theme, layout and
+  /// drafts instead of sharing one `flutter` scope across every client.
+  static String get settingsClient => AppClient.formFactor;
   static const String modeKey = 'mode';
   static const String colourThemeKey = 'colour_theme';
   static const String sidebarPositionKey = 'sidebar_position';

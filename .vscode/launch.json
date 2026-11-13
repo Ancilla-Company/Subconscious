@@ -51,6 +51,29 @@
       // "console": "internalConsole"
     },
     {
+      "name": "Engine (Demo)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "subconscious_engine",
+      "cwd": "${workspaceFolder}/engine",
+      "python": "${command:python.interpreterPath}",
+      "args": [
+        "start",
+        "--demo",
+        "--no-tray",
+        "--port",
+        "51513"
+      ],
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/engine/src",
+        "SUBCONSCIOUS_ENV": "demo",
+        "SUBCONSCIOUS_DATA_DIR": "${workspaceFolder}/demo/engine-data",
+        "SUBCONSCIOUS_SERVER_URL": "http://127.0.0.1:5050/",
+        // Throwaway demo key (also in demo/demo.env); guards only fake data.
+      },
+      "justMyCode": true,
+    },
+    {
       "name": "GUI",
       "type": "dart",
       "request": "launch",
@@ -120,11 +143,11 @@
       "url": "http://127.0.0.1:5050/",
       "userDataDir": "${workspaceFolder}/.dart_tool/chromium-extension-profile",
       "runtimeArgs": [
-        "--load-extension=${workspaceFolder}/apps/chromium_extension",
-        "--disable-extensions-except=${workspaceFolder}/apps/chromium_extension",
+        "--load-extension=${workspaceFolder}/build/extension/dev",
+        "--disable-extensions-except=${workspaceFolder}/build/extension/dev",
         "--no-first-run"
       ],
-      "webRoot": "${workspaceFolder}/apps/chromium_extension"
+      "webRoot": "${workspaceFolder}/build/extension/dev"
     },
     {
       "name": "Chromium Extension (Edge)",
@@ -134,11 +157,27 @@
       "url": "http://127.0.0.1:5050/",
       "userDataDir": "${workspaceFolder}/.dart_tool/edge-extension-profile",
       "runtimeArgs": [
-        "--load-extension=${workspaceFolder}/apps/chromium_extension",
-        "--disable-extensions-except=${workspaceFolder}/apps/chromium_extension",
+        "--load-extension=${workspaceFolder}/build/extension/dev",
+        "--disable-extensions-except=${workspaceFolder}/build/extension/dev",
         "--no-first-run"
       ],
-      "webRoot": "${workspaceFolder}/apps/chromium_extension"
+      "webRoot": "${workspaceFolder}/build/extension/dev"
+    },
+    {
+      "name": "Chromium Extension (Demo, Edge)",
+      "preLaunchTask": "Extension: Build (Demo)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "file:///${workspaceFolder}/scripts/screenshots/pages/${input:demoTopic}.html",
+      "userDataDir": "${workspaceFolder}/.dart_tool/edge-demo-profile",
+      "runtimeArgs": [
+        "--load-extension=${workspaceFolder}/build/extension/demo",
+        "--disable-extensions-except=${workspaceFolder}/build/extension/demo",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--window-size=1280,860"
+      ],
+      "webRoot": "${workspaceFolder}/build/extension/demo"
     },
     {
       "name": "TUI App (Connected)",
@@ -165,6 +204,17 @@
         "emulator-5554",
       ],
       "default": "windows"
+    },
+    {
+      "id": "demoTopic",
+      "type": "pickString",
+      "description": "Which demo activity page to preload in the browser (pair it with the matching thread in the side panel)",
+      "options": [
+        "article",
+        "pricing",
+        "email"
+      ],
+      "default": "article"
     }
   ]
 }

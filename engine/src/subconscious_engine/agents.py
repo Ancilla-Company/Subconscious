@@ -1,5 +1,6 @@
 """ Pydantic AI model construction, history conversion, and approval resumption """
 
+import logging
 import os
 from contextvars import ContextVar
 from typing import Any
@@ -35,6 +36,9 @@ from subconscious_engine.model_providers import (
 from subconscious_engine.tool_events import (
     COMPLETED, FAILED, IN_PROGRESS, PENDING, TERMINAL_STATUSES, tool_call_event,
 )
+
+
+_LOG = logging.getLogger(__name__)
 
 
 # Variable setup
@@ -89,12 +93,14 @@ class _ToolCallReporter:
         self._approved: set[str] = set()
         self._last: dict[str, str] = {}
         self._titles: dict[str, str] = {}
+        self._names: dict[str, str] = {}
 
     async def _emit(self, call_id: str, name: str, status: str, **fields: Any) -> None:
         if self._sink is None or self._last.get(call_id) == status \
                 or self._last.get(call_id) in TERMINAL_STATUSES:
             return
         self._last[call_id] = status
+        self._names[call_id] = name
         event = tool_call_event(tool_call_id=call_id, tool_name=name, status=status,
                                 title=self._titles.get(call_id), **fields)
         self._titles.setdefault(call_id, event["title"])
@@ -108,6 +114,16 @@ class _ToolCallReporter:
 
     async def denied(self, call: Any) -> None:
         await self._emit(call.tool_call_id, call.tool_name, FAILED, error="The tool call was denied.")
+
+    async def fail_pending(self, error: str) -> None:
+        """Give every call still mid-flight a terminal ``failed`` event.
+
+        Called when the model run aborts before a tool produced its result, so the UI never
+        leaves a call stuck on ``pending``/``in_progress`` and every started call is closed.
+        """
+        for call_id, status in list(self._last.items()):
+            if status not in TERMINAL_STATUSES:
+                await self._emit(call_id, self._names.get(call_id, "tool"), FAILED, error=error)
 
     async def stream_event(self, event: Any) -> None:
         if isinstance(event, FunctionToolCallEvent):
@@ -176,16 +192,25 @@ class AgentManager:
                 result = await agent.run(user_prompt, **run_arguments)
             else:
                 result = None
-                async for event in agent.run_stream_events(user_prompt, **run_arguments):
-                    if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
-                        await event_sink({
-                            "type": "model.delta",
-                            "delta": event.delta.content_delta,
-                        })
-                    elif isinstance(event, AgentRunResultEvent):
-                        result = event.result
-                    else:
-                        await reporter.stream_event(event)
+                try:
+                    async for event in agent.run_stream_events(user_prompt, **run_arguments):
+                        if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+                            await event_sink({
+                                "type": "model.delta",
+                                "delta": event.delta.content_delta,
+                            })
+                        elif isinstance(event, AgentRunResultEvent):
+                            result = event.result
+                        else:
+                            await reporter.stream_event(event)
+                except Exception as error:
+                    # The run aborted (a model/provider error, or a tool that escaped its
+                    # own guard). Close any call still mid-flight so the UI never hangs on a
+                    # pending card, then let the turn's error handling take over.
+                    _LOG.warning("agents.AgentManager.execute: model run aborted; marking "
+                                 "pending tool calls failed", exc_info=True)
+                    await reporter.fail_pending(str(error) or error.__class__.__name__)
+                    raise
                 if result is None:
                     raise RuntimeError("The model stream ended without a final result.")
             usage = result.usage()

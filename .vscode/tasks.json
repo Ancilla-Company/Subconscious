@@ -113,21 +113,51 @@
       "label": "Extension: Build (Dev)",
       "type": "shell",
       "command": "powershell",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build_extension.ps1", "-Dev"],
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build_extension.ps1", "-Dev", "-Package"],
       "options": { "cwd": "${workspaceFolder}" },
       "group": "build",
       "problemMatcher": [],
-      "detail": "Builds the Flutter web app into apps/chromium_extension/app (dev engine/server) and generates popup.html/sidepanel.html."
+      "detail": "Builds the Flutter web app (dev engine/server) and assembles a complete, self-contained unpacked extension in build/extension/dev. Load that folder in chrome://extensions."
     },
     {
       "label": "Extension: Build (Production)",
       "type": "shell",
       "command": "powershell",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build_extension.ps1"],
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build_extension.ps1", "-Package"],
       "options": { "cwd": "${workspaceFolder}" },
       "group": "build",
       "problemMatcher": [],
-      "detail": "Production server URL build of the extension."
+      "detail": "Production server URL build, assembled as a complete, self-contained unpacked extension in build/extension/prod (used for Load unpacked and the Chrome Web Store). A later dev/demo build does not touch this folder."
+    },
+    {
+      "label": "Extension: Zip for Edge gallery (Production)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build_extension.ps1", "-Zip"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "Production build packaged to build/extension/prod and zipped to build/extension/subconscious-extension-prod-<version>.zip for the Microsoft Edge Add-ons gallery."
+    },
+    {
+      "label": "Extension: Build (Demo)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build_extension.ps1", "-Demo", "-Package"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "Builds the Flutter web app wired to the demo engine (127.0.0.1:51513 + demo token) and assembles a complete, self-contained unpacked extension in build/extension/demo, so the side panel auto-connects to the seeded demo data for store screenshots. A later dev/prod build does not touch this folder."
+    },
+    {
+      "label": "Demo: Seed data",
+      "type": "shell",
+      "command": "${command:python.interpreterPath}",
+      "args": ["scripts/demo_seed.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "Seeds the running demo engine with the demo workspace, threads, agents and sample file (idempotent). Start the engine first with the 'Engine (Demo)' debug launch config, then run this once."
     },
     {
       "label": "Flutter: Start Android Emulator",
@@ -375,6 +405,26 @@
         "Medium_Phone_API_35",
       ],
       "default": "Medium_Phone_API_35"
+    },
+    {
+      "id": "screenshotName",
+      "type": "pickString",
+      "description": "Store screenshot name (which shot you are capturing)",
+      "options": [
+        "chat_article",
+        "chat_pricing",
+        "chat_email",
+        "threads",
+        "agents",
+        "file"
+      ],
+      "default": "chat_article"
+    },
+    {
+      "id": "screenshotDelay",
+      "type": "promptString",
+      "description": "Seconds to wait before the capture (time to focus the Edge window)",
+      "default": "4"
     }
   ]
 }

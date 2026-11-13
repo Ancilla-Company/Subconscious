@@ -21,7 +21,7 @@ from .auth import EngineAuthToken
 from .capabilities import CapabilityResolver, RemoteCapabilitySource
 from .catalog import CatalogClient
 from .background import BackgroundStatusIndicator, SystemTrayStatusIndicator
-from .config import EngineConfig
+from .config import EngineConfig, Environment
 from .configuration import EncryptedModelConfigurationStore
 from .events import EventBus
 from .graph_engine import GraphEngine
@@ -63,7 +63,9 @@ class EngineAlreadyRunningError(OSError):
 class EngineHost:
     DEVELOPMENT_PORT = 51515
     PRODUCTION_PORT = 51516
+    DEMO_PORT = 51513
     DEVELOPMENT_TOKEN = "subconscious-dev-token"
+    DEMO_TOKEN = "subconscious-demo-token"
 
     def __init__(
         self,
@@ -76,11 +78,7 @@ class EngineHost:
         self.config = config
         self.profiles = profiles
         self.profile_id = profile.id if profile is not None else (config.profile_id or DEFAULT_PROFILE_ID)
-        self.token = (
-            EngineAuthToken(self.DEVELOPMENT_TOKEN)
-            if config.dev and config.profile_id is None
-            else EngineAuthToken.generate()
-        )
+        self.token = self._stable_token(config) or EngineAuthToken.generate()
         self.database = Database(config.resolved_data_directory / "subconscious.db")
         self.model_configuration_store = EncryptedModelConfigurationStore(
             config.resolved_data_directory
@@ -212,11 +210,35 @@ class EngineHost:
     def bind_host(self) -> str:
         return "0.0.0.0" if self.config.lan_enabled else "127.0.0.1"
 
+    @classmethod
+    def _stable_token(cls, config: EngineConfig) -> "EngineAuthToken | None":
+        """The fixed token for an environment, or None to generate one.
+
+        The development and demo environments use stable tokens so clients can
+        connect without copying a join command. Secondary profiles always get a
+        generated token.
+        """
+        if config.profile_id is not None:
+            return None
+        if config.environment is Environment.demo:
+            return EngineAuthToken(cls.DEMO_TOKEN)
+        if config.environment is Environment.development:
+            return EngineAuthToken(cls.DEVELOPMENT_TOKEN)
+        return None
+
+    @classmethod
+    def default_port_for(cls, environment: Environment) -> int:
+        return {
+            Environment.production: cls.PRODUCTION_PORT,
+            Environment.development: cls.DEVELOPMENT_PORT,
+            Environment.demo: cls.DEMO_PORT,
+        }[environment]
+
     @property
     def requested_port(self) -> int:
         if self.config.port is not None:
             return self.config.port
-        return self.DEVELOPMENT_PORT if self.config.dev else self.PRODUCTION_PORT
+        return self.default_port_for(self.config.environment)
 
     @property
     def bound_port(self) -> int:

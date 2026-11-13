@@ -33,7 +33,7 @@ final class WorkspaceFileReference {
   };
 }
 
-/// A file or directory that was moved inside one workspace root.
+/// A file or directory that was moved, possibly between workspace roots.
 final class WorkspaceFileMove {
   const WorkspaceFileMove({
     required this.sourceRootIndex,

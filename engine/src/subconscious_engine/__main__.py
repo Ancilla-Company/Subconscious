@@ -15,11 +15,12 @@ from .host import EngineHost
 from .profiles import ProfileManager
 from .logging_setup import configure_engine_logging
 from .runtime import RuntimeInfoWriter
-from .config import EngineConfig
+from .config import EngineConfig, Environment
 from .configuration_file import (
     ConfigurationFileError,
     default_config_path,
     environment_engine_overrides,
+    environment_from_env,
     environment_is_development,
     load_configuration,
     set_configuration_value,
@@ -78,10 +79,16 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--config", type=Path, default=default_config_path(), help="YAML configuration path.")
     start.add_argument("--dev", action="store_true", default=None, help="Use stable development credentials.")
     start.add_argument(
+        "--demo",
+        action="store_true",
+        default=None,
+        help="Run the self-contained demo environment (port 51513, Subconscious-demo data directory).",
+    )
+    start.add_argument(
         "--port",
         type=int,
         default=None,
-        help="Listen port; default is 51516 (production) or 51515 (development); zero picks an available port.",
+        help="Listen port; default is 51516 (production), 51515 (development) or 51513 (demo); zero picks an available port.",
     )
     start.add_argument("--lan", action="store_true", default=None, help="Bind to all IPv4 interfaces.")
     start.add_argument("--node-id", help="Advertise a stable engine node identifier.")
@@ -194,12 +201,29 @@ def _run_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_environment(args: argparse.Namespace, configured: EngineConfig) -> Environment:
+    """Pick the environment with CLI > env var > YAML precedence.
+
+    ``--demo`` wins over ``--dev``; with neither flag the ``SUBCONSCIOUS_ENV``
+    variable decides, falling back to whatever the YAML configuration carried.
+    """
+    if getattr(args, "demo", None):
+        return Environment.demo
+    if getattr(args, "dev", None):
+        return Environment.development
+    return environment_from_env(configured.environment)
+
+
 def _engine_config_from_args(args: argparse.Namespace) -> EngineConfig:
     configured = load_configuration(args.config).engine
     values = {name: getattr(configured, name) for name in configured.__dataclass_fields__}
     values.update(environment_engine_overrides())
+    environment = _resolve_environment(args, configured)
+    values["environment"] = environment
+    # ``dev`` is derived from the environment in EngineConfig.__post_init__;
+    # drop any stale value so it cannot contradict the chosen environment.
+    values.pop("dev", None)
     overrides = {
-        "dev": args.dev,
         "port": args.port,
         "lan_enabled": args.lan,
         "node_id": args.node_id,
@@ -225,6 +249,7 @@ def _run_start(args: argparse.Namespace) -> int:
         print(f"subconscious start: {error}", file=sys.stderr)
         return 2
     args.dev = config.dev
+    args.environment = config.environment
     args.port = config.port
     args.lan = config.lan_enabled
     args.node_id = config.node_id
@@ -270,7 +295,10 @@ def _spawn_background_service(args: argparse.Namespace) -> int:
         command = [sys.executable, "start"]
     else:
         command = [sys.executable, "-m", "subconscious_engine", "start"]
-    if args.dev:
+    environment = getattr(args, "environment", Environment.production)
+    if environment is Environment.demo:
+        command.append("--demo")
+    elif args.dev:
         command.append("--dev")
     if args.port is not None:
         command.extend(("--port", str(args.port)))
@@ -485,7 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   arguments = list(argv) if argv is not None else sys.argv[1:]
   root_help = not arguments or arguments in (["-h"], ["--help"])
   if not root_help:
-    configure_engine_logging(dev="--dev" in arguments)
+    configure_engine_logging(dev="--dev" in arguments or "--demo" in arguments)
   if root_help:
     print(LOGO)
   args = parser.parse_args(arguments)

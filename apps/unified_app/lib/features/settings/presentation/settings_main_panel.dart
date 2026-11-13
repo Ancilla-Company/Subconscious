@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 
+import '../../../app_client.dart';
 import '../../account/account_controller.dart';
 import '../../account/presentation/account_panel.dart';
 import '../../connection/engine_bootstrap.dart';
@@ -202,24 +203,29 @@ final class _GeneralSettingsPage extends StatelessWidget {
         value,
       ),
     ),
-    AppDropdown(
-      label: 'Sidebar position',
-      value: controller.sidebarPositionValue,
-      options: _sidebarPositions,
-      onChanged: (String value) => controller.updateGeneralSetting(
-        DashboardSettingsController.sidebarPositionKey,
-        value,
+    // Sidebar position and panel configuration are desktop/web layout
+    // controls; they do not apply on mobile or the browser extension and only
+    // confuse those users, so they are shown only where the layout exists.
+    if (AppClient.showsLayoutSettings) ...<Widget>[
+      AppDropdown(
+        label: 'Sidebar position',
+        value: controller.sidebarPositionValue,
+        options: _sidebarPositions,
+        onChanged: (String value) => controller.updateGeneralSetting(
+          DashboardSettingsController.sidebarPositionKey,
+          value,
+        ),
       ),
-    ),
-    AppDropdown(
-      label: 'Panel configuration',
-      value: controller.panelConfigurationValue,
-      options: _panelConfigurations,
-      onChanged: (String value) => controller.updateGeneralSetting(
-        DashboardSettingsController.panelConfigurationKey,
-        value,
+      AppDropdown(
+        label: 'Panel configuration',
+        value: controller.panelConfigurationValue,
+        options: _panelConfigurations,
+        onChanged: (String value) => controller.updateGeneralSetting(
+          DashboardSettingsController.panelConfigurationKey,
+          value,
+        ),
       ),
-    ),
+    ],
     if (!_supportsRemoteEngineConnection) ...<Widget>[
       const AppFieldLabel('Data Folder'),
       const _DataDirectoryField(),

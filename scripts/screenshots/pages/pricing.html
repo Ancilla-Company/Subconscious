@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pricing — Northwind</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #ffffff; color: #15161a;
+    font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+  header { border-bottom: 1px solid #eee; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 32px; }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+  .brand { font-weight: 800; font-size: 18px; }
+  nav a { color: #555; text-decoration: none; font-size: 14px; margin-left: 24px; }
+  h1 { text-align: center; font-size: 34px; margin: 56px 0 6px; letter-spacing: -0.01em; }
+  .sub { text-align: center; color: #70737a; margin: 0 0 44px; font-size: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; padding-bottom: 64px; }
+  .card { border: 1px solid #e7e8ea; border-radius: 14px; padding: 28px 24px; }
+  .card.popular { border-color: #15161a; box-shadow: 0 8px 30px rgba(0,0,0,0.06); position: relative; }
+  .tag { position: absolute; top: -11px; left: 24px; background: #15161a; color: #fff;
+    font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; padding: 4px 10px; border-radius: 999px; }
+  .plan { font-size: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #70737a; }
+  .price { font-size: 42px; font-weight: 800; margin: 10px 0 2px; }
+  .price span { font-size: 15px; font-weight: 500; color: #70737a; }
+  ul { list-style: none; padding: 0; margin: 20px 0 0; }
+  li { padding: 9px 0; border-top: 1px solid #f0f0f1; font-size: 15px; color: #35373d; }
+  .cta { display: block; text-align: center; margin-top: 22px; padding: 11px;
+    border-radius: 10px; font-weight: 600; text-decoration: none; font-size: 15px; }
+  .cta.dark { background: #15161a; color: #fff; }
+  .cta.light { background: #f3f3f4; color: #15161a; }
+</style>
+</head>
+<body>
+  <header><div class="wrap">
+    <span class="brand">Northwind</span>
+    <nav><a href="#">Product</a><a href="#">Customers</a><a href="#">Pricing</a><a href="#">Docs</a></nav>
+  </div></header>
+  <main class="wrap">
+    <h1>Simple, honest pricing</h1>
+    <p class="sub">Start free. Upgrade when your team grows.</p>
+    <div class="grid">
+      <div class="card">
+        <div class="plan">Starter</div>
+        <div class="price">$0<span> /mo</span></div>
+        <ul><li>1 seat</li><li>100 runs / mo</li><li>Community support</li><li>—</li></ul>
+        <a class="cta light" href="#">Get started</a>
+      </div>
+      <div class="card popular">
+        <span class="tag">Most popular</span>
+        <div class="plan">Team</div>
+        <div class="price">$29<span> /user/mo</span></div>
+        <ul><li>Up to 20 seats</li><li>Unlimited runs</li><li>Business-hours support</li><li>API access (add-on)</li></ul>
+        <a class="cta dark" href="#">Choose Team</a>
+      </div>
+      <div class="card">
+        <div class="plan">Enterprise</div>
+        <div class="price">Custom</div>
+        <ul><li>Unlimited seats</li><li>Unlimited runs</li><li>24/7 support + SLA</li><li>SSO &amp; audit logs</li></ul>
+        <a class="cta light" href="#">Contact sales</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

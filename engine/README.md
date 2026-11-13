@@ -39,6 +39,15 @@ Development mode (`--dev` or `SUBCONSCIOUS_ENV=development`) defaults to port
 `51515`, token `subconscious-dev-token`, and a separate `-dev` data directory,
 so both can run side by side. `--port 0` picks any free port. Use `--lan` for all-interface IPv4 binding.
 
+There is a third, self-contained **demo** environment (`--demo` or
+`SUBCONSCIOUS_ENV=demo`): port `51513`, token `subconscious-demo-token`, and a
+separate `Subconscious-demo` data directory. It exists to run the app against
+committed, fake demo data (used for store screenshots) without touching a real
+account or a running dev/prod engine; all three can run side by side. The
+environment is also selectable in YAML via `engine.environment: demo`. Point it
+at an in-repo data directory with `SUBCONSCIOUS_DATA_DIR` to use the committed
+demo database.
+
 The tray menu can copy a future-compatible join command containing the engine
 URL and joining token. It also exposes desktop, browser, and web UI launch
 stubs; activating the tray icon invokes the desktop stub. Treat copied join
