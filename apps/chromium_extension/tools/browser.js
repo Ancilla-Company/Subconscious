@@ -1,4 +1,5 @@
-// Handlers of the `browser` tool group. Runs in the extension page (side panel/popup).
+// Handlers of the `browser` tool group. Runs in the background service worker (bridge.js),
+// which keeps working with the side panel closed. Only chrome.* APIs: no DOM.
 import { RULES, scrubUrl } from './redact.js';
 import { pageRun } from './pagescript.js';
 import { activeTab, ensureAccess, getTab, restrictedReason, tabInfo, watchNavigation } from './common.js';
@@ -129,6 +130,22 @@ const handlers = {
       return { tab_id: t.id, ...info };
     }
     return { tab_id: t.id, url: '', title: '' };
+  },
+  async open_window(a) {
+    const url = a.url ? httpUrl(a.url) : undefined;
+    const w = await chrome.windows.create({
+      url,
+      focused: a.focused !== false,
+      incognito: a.incognito === true,
+    });
+    const t = (w.tabs && w.tabs[0]) || (await chrome.tabs.query({ windowId: w.id }))[0];
+    if (!t) return { window_id: w.id, tab_id: null, url: '', title: '' };
+    if (url) {
+      const nav = watchNavigation(t.id);
+      const info = await afterNavigation(t.id, nav, 500);
+      return { window_id: w.id, tab_id: t.id, ...info };
+    }
+    return { window_id: w.id, tab_id: t.id, url: '', title: '' };
   },
   async switch_tab(a) {
     if (!Number.isInteger(a.tab_id)) throw new Error('tab_id is required');

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../forms/app_form_theme.dart';
+import '../l10n/app_strings.dart';
 import 'chiclet_menu.dart';
 import 'app_bottom_sheet.dart';
 import 'app_icon_button.dart';
@@ -47,7 +48,7 @@ final class AppPopupMenu<T> extends StatelessWidget {
     required this.items,
     required this.onSelected,
     this.child,
-    this.tooltip = 'More',
+    this.tooltip,
     this.enabled = true,
     this.icon = Icons.more_vert,
     this.iconSize = 20,
@@ -61,7 +62,7 @@ final class AppPopupMenu<T> extends StatelessWidget {
   final List<AppMenuItem<T>> items;
   final ValueChanged<T> onSelected;
   final Widget? child;
-  final String tooltip;
+  final String? tooltip;
   final bool enabled;
 
   /// Icon of the default trigger (ignored when [child] is set).
@@ -74,6 +75,9 @@ final class AppPopupMenu<T> extends StatelessWidget {
   final double? sheetBreakpoint;
   final String? sheetTitle;
 
+  String _tip(BuildContext context) =>
+      tooltip ?? context.tr('kit.menu.more', 'More');
+
   bool _useSheet(BuildContext context) =>
       sheetBreakpoint != null &&
       MediaQuery.sizeOf(context).width < sheetBreakpoint!;
@@ -81,7 +85,7 @@ final class AppPopupMenu<T> extends StatelessWidget {
   Future<void> _openSheet(BuildContext context) async {
     final T? chosen = await showAppBottomSheet<T>(
       context: context,
-      title: sheetTitle ?? tooltip,
+      title: sheetTitle ?? _tip(context),
       builder: (BuildContext sheetContext) => Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -111,7 +115,7 @@ final class AppPopupMenu<T> extends StatelessWidget {
       if (child != null) {
         return Semantics(
           button: true,
-          label: tooltip,
+          label: _tip(context),
           child: InkWell(
             onTap: enabled ? () => _openSheet(context) : null,
             child: child,
@@ -120,7 +124,7 @@ final class AppPopupMenu<T> extends StatelessWidget {
       }
       return AppIconButton(
         icon: icon,
-        tooltip: tooltip,
+        tooltip: _tip(context),
         iconSize: iconSize,
         size: size,
         minTouchTarget: minTouchTarget,
@@ -129,7 +133,7 @@ final class AppPopupMenu<T> extends StatelessWidget {
     }
     final PopupMenuThemeData menu = appFormTheme(context).popupMenuTheme;
     return PopupMenuButton<T>(
-      tooltip: tooltip,
+      tooltip: _tip(context),
       enabled: enabled,
       color: menu.color,
       surfaceTintColor: menu.surfaceTintColor,

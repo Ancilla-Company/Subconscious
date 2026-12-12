@@ -13,6 +13,8 @@ from dataclasses import dataclass
 import httpx
 
 from subconscious_engine.configuration.models import ModelConfig
+
+from .local_speech import LOCAL_PROVIDER, LocalSpeech, LocalSpeechError
 import logging
 _LOG = logging.getLogger(__name__)
 
@@ -68,9 +70,16 @@ def _problem(response: httpx.Response) -> AudioServiceError:
 
 
 class AudioServices:
-    def __init__(self, client: httpx.AsyncClient | None = None, timeout: float = 120.0) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient | None = None,
+        timeout: float = 120.0,
+        local: LocalSpeech | None = None,
+    ) -> None:
         self._client = client
         self._timeout = timeout
+        # Runs models on this machine for models whose provider is LOCAL_PROVIDER.
+        self.local = local
 
     async def _post(self, url: str, config: ModelConfig, **arguments) -> httpx.Response:
         owned = self._client is None
@@ -100,6 +109,13 @@ class AudioServices:
             raise AudioServiceError("No audio was provided.", 400)
         if len(audio) > MAX_AUDIO_BYTES:
             raise AudioServiceError("The recording is larger than 25 MB.", 413)
+        if config.provider == LOCAL_PROVIDER:
+            if self.local is None:
+                raise AudioServiceError("Local speech-to-text is not available.", 501)
+            try:
+                return await self.local.transcribe(config.model, audio)
+            except LocalSpeechError as error:
+                raise AudioServiceError(str(error), error.status_code) from error
         extension = (mimetypes.guess_extension(media_type.split(";")[0].strip()) or ".bin")
         data = {"model": config.model, "response_format": "json"}
         if language:

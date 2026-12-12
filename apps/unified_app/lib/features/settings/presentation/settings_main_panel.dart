@@ -14,12 +14,20 @@ import 'package:shared_ui_kit/shared_ui_kit.dart';
 import '../../../app_client.dart';
 import '../../account/account_controller.dart';
 import '../../account/presentation/account_panel.dart';
+import '../../android_automation/android_automation_controller.dart';
+import '../../android_automation/android_automation_settings.dart';
 import '../../connection/engine_bootstrap.dart';
 import '../../connection/engine_connection_resolver.dart';
 import '../../dashboard/controller/dashboard_controller.dart';
+import 'language_setting.dart';
 import '../../chat/input_mode_visuals.dart';
 import '../../plugins/presentation/plugin_view.dart';
+import '../../voice/dictation_shortcut.dart';
+import '../../voice/floating/floating_voice_controller.dart';
+import '../../connections/engine_logo.dart';
 import '../controller/settings_controller.dart';
+
+part 'connections_settings_page.dart';
 
 final class SettingsMainPanel extends StatelessWidget {
   const SettingsMainPanel({
@@ -48,6 +56,9 @@ final class SettingsMainPanel extends StatelessWidget {
             ),
             SettingsPage.models => _ModelsSettingsPage(controller: controller),
             SettingsPage.tools => _ToolsSettingsPage(controller: controller),
+            SettingsPage.connections => _ConnectionsSettingsPage(
+              controller: controller,
+            ),
             SettingsPage.skills => _SkillsSettingsPage(controller: controller),
             SettingsPage.plugins => _PluginsSettingsPage(controller: controller),
             SettingsPage.account => AccountPanel(
@@ -117,15 +128,6 @@ final class _GeneralSettingsPage extends StatelessWidget {
   final DashboardController dashboardController;
 
   static const List<String> _modes = <String>['Device', 'Light', 'Dark'];
-  static const List<String> _colours = <String>[
-    'Device',
-    'Default',
-    'Blue',
-    'Purple',
-    'Green',
-    'Orange',
-    'Red',
-  ];
   static const List<String> _sidebarPositions = <String>['Left', 'Right'];
   static const List<String> _panelConfigurations = <String>[
     'Context · Chat · Main',
@@ -136,6 +138,34 @@ final class _GeneralSettingsPage extends StatelessWidget {
     'Main · Chat · Context',
   ];
 
+  /// What the pickers show for each stored option value. The stored values
+  /// stay English (`Light`, `Left`): only the text on screen is translated.
+  Map<String, String> _optionLabels(BuildContext context) {
+    final Map<String, String> labels = <String, String>{
+      'Device': context.tr('settings.option.device', 'Device'),
+      'Light': context.tr('settings.option.light', 'Light'),
+      'Dark': context.tr('settings.option.dark', 'Dark'),
+      'Default': context.tr('settings.option.default', 'Default'),
+      'Blue': context.tr('settings.option.blue', 'Blue'),
+      'Purple': context.tr('settings.option.purple', 'Purple'),
+      'Green': context.tr('settings.option.green', 'Green'),
+      'Orange': context.tr('settings.option.orange', 'Orange'),
+      'Red': context.tr('settings.option.red', 'Red'),
+      'Left': context.tr('settings.option.left', 'Left'),
+      'Right': context.tr('settings.option.right', 'Right'),
+    };
+    final String contextWord = context.tr('settings.option.context', 'Context');
+    final String chatWord = context.tr('settings.option.chat', 'Chat');
+    final String mainWord = context.tr('settings.option.main', 'Main');
+    for (final String option in _panelConfigurations) {
+      labels[option] = option
+          .replaceAll('Context', contextWord)
+          .replaceAll('Chat', chatWord)
+          .replaceAll('Main', mainWord);
+    }
+    return labels;
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: dashboardController,
@@ -144,10 +174,12 @@ final class _GeneralSettingsPage extends StatelessWidget {
           dashboardController.connectionStatus ==
           EngineConnectionStatus.disconnected;
       return _SettingsBody(
-        title: 'General Settings',
+        title: context.tr('settings.general.title', 'General Settings'),
         children: <Widget>[
           if (_supportsRemoteEngineConnection) ...<Widget>[
-            const AppFieldLabel('Engine Connection'),
+            AppFieldLabel(
+              context.tr('settings.general.engineConnection', 'Engine Connection'),
+            ),
             _RemoteEngineConnectionForm(controller: dashboardController),
           ],
           // Fixed height so the form does not jump while a load runs.
@@ -159,13 +191,19 @@ final class _GeneralSettingsPage extends StatelessWidget {
           ),
           if (engineAway)
             _EngineStatusBanner(
-              message: 'Engine not connected.',
+              message: context.tr(
+                'settings.general.engineNotConnected',
+                'Engine not connected.',
+              ),
               detail: _engineProblemText(dashboardController.error),
               onRetry: dashboardController.retryEngineStart,
             )
           else if (controller.generalError case final Object error)
             _EngineStatusBanner(
-              message: 'Settings could not be loaded.',
+              message: context.tr(
+                'settings.general.loadFailed',
+                'Settings could not be loaded.',
+              ),
               detail: _engineProblemText(error),
               onRetry: controller.retryGeneral,
             ),
@@ -173,64 +211,616 @@ final class _GeneralSettingsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'Changes are applied here and will be saved when the engine '
-                'connects.',
+                context.tr(
+                  'settings.general.pending',
+                  'Changes are applied here and will be saved when the engine '
+                      'connects.',
+                ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-          ..._fields(),
+          ..._fields(context, engineAway),
         ],
       );
     },
   );
 
-  List<Widget> _fields() => <Widget>[
+  List<Widget> _fields(BuildContext context, bool engineAway) => <Widget>[
     AppDropdown(
-      label: 'Mode',
+      label: context.tr('settings.general.mode', 'Mode'),
       value: controller.modeValue,
       options: _modes,
+      optionLabels: _optionLabels(context),
       onChanged: (String value) => controller.updateGeneralSetting(
         DashboardSettingsController.modeKey,
         value,
       ),
     ),
     AppDropdown(
-      label: 'Colour Theme',
+      label: context.tr('settings.general.colourTheme', 'Colour Theme'),
       value: controller.colourThemeValue,
-      options: _colours,
-      onChanged: (String value) => controller.updateGeneralSetting(
-        DashboardSettingsController.colourThemeKey,
-        value,
-      ),
+      // Built-in themes, then the custom ones the assistant made (there is
+      // no screen to make one: ask the assistant).
+      options: controller.colourThemeOptions,
+      optionLabels: _optionLabels(context),
+      onChanged: controller.selectColourTheme,
     ),
+    const LanguageSetting(),
     // Sidebar position and panel configuration are desktop/web layout
     // controls; they do not apply on mobile or the browser extension and only
     // confuse those users, so they are shown only where the layout exists.
     if (AppClient.showsLayoutSettings) ...<Widget>[
       AppDropdown(
-        label: 'Sidebar position',
+        label: context.tr('settings.general.sidebarPosition', 'Sidebar position'),
         value: controller.sidebarPositionValue,
         options: _sidebarPositions,
+        optionLabels: _optionLabels(context),
         onChanged: (String value) => controller.updateGeneralSetting(
           DashboardSettingsController.sidebarPositionKey,
           value,
         ),
       ),
       AppDropdown(
-        label: 'Panel configuration',
+        label: context.tr('settings.general.panelConfiguration', 'Panel configuration'),
         value: controller.panelConfigurationValue,
         options: _panelConfigurations,
+        optionLabels: _optionLabels(context),
         onChanged: (String value) => controller.updateGeneralSetting(
           DashboardSettingsController.panelConfigurationKey,
           value,
         ),
       ),
     ],
+    // Engine-wide: how often a failing tool call is retried. Never stops the agent.
+    AppSectionHeading(title: context.tr('settings.general.agent', 'Agent')),
+    AppDropdown(
+      key: const ValueKey<String>('tool-retry-limit'),
+      label: context.tr('settings.general.toolRetryLimit', 'Tool retry limit'),
+      value: '${controller.toolRetryLimit}',
+      options: <String>[
+        for (int n = 0; n <= DashboardSettingsController.maxToolRetryLimit; n++)
+          '$n',
+      ],
+      enabled: !engineAway,
+      onChanged: (String value) =>
+          controller.setToolRetryLimit(int.parse(value)),
+    ),
+    Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 8),
+      child: Text(
+        context.tr(
+          'settings.general.toolRetryHelp',
+          'How many times the agent may retry a tool call that failed before it '
+              'gets the error and chooses another way. Reaching the limit never '
+              'stops the agent. Default 3.',
+        ),
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    ),
+    if (controller.toolRetryLimitError case final Object error)
+      AppFormError(
+        error: context.tr(
+          'settings.general.toolRetryError',
+          'Could not save the tool retry limit: {error}',
+          args: <String, Object?>{'error': error},
+        ),
+      ),
+    // The floating hold-to-talk button over other apps: Android only.
+    if (dashboardController.floatingVoice case final FloatingVoiceController
+        voice)
+      _FloatingVoiceSettings(
+        voice: voice,
+        settings: controller,
+        sides: _sidebarPositions,
+      ),
+    // AI device control through the accessibility service: Android only.
+    if (dashboardController.localTools
+            .providerOfType<AndroidAutomationController>()
+        case final AndroidAutomationController automation)
+      AndroidAutomationSettings(controller: automation),
     if (!_supportsRemoteEngineConnection) ...<Widget>[
-      const AppFieldLabel('Data Folder'),
+      AppFieldLabel(context.tr('settings.general.dataFolder', 'Data Folder')),
       const _DataDirectoryField(),
     ],
   ];
+}
+
+/// The floating voice button: on/off, where it sits, and what is missing
+/// (a speech-to-text model, the "display over other apps" permission or the
+/// microphone) when it cannot be shown.
+final class _FloatingVoiceSettings extends StatefulWidget {
+  const _FloatingVoiceSettings({
+    required this.voice,
+    required this.settings,
+    required this.sides,
+  });
+
+  final FloatingVoiceController voice;
+  final DashboardSettingsController settings;
+  final List<String> sides;
+
+  @override
+  State<_FloatingVoiceSettings> createState() => _FloatingVoiceSettingsState();
+}
+
+final class _FloatingVoiceSettingsState extends State<_FloatingVoiceSettings> {
+  @override
+  void initState() {
+    super.initState();
+    // A speech model may have been added since the list was loaded.
+    unawaited(widget.voice.refreshModels());
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.voice,
+    builder: (BuildContext context, Widget? child) {
+      final FloatingVoiceController voice = widget.voice;
+      final bool available = voice.speechAvailable;
+      final bool on = voice.enabled;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          AppSwitchTile(
+            title: context.tr(
+              'settings.general.floatingVoice.title',
+              'Floating voice button',
+            ),
+            subtitle: available || !voice.modelsLoaded
+                ? context.tr(
+                    'settings.general.floatingVoice.help',
+                    'A button over every app. Hold it to talk to Subconscious; '
+                        'release to send. Drag away before releasing to cancel.',
+                  )
+                : context.tr(
+                    'settings.general.floatingVoice.needsModel',
+                    'Needs a speech-to-text model. Add one under Models › Audio.',
+                  ),
+            value: on && available,
+            onChanged: available
+                ? (bool value) => unawaited(voice.setEnabled(value))
+                : null,
+          ),
+          if (on && available) ...<Widget>[
+            if (voice.hasOverlayPermission == false) ...<Widget>[
+              AppFormError(
+                error: context.tr(
+                  'settings.general.floatingVoice.overlayNeeded',
+                  'Allow Subconscious to display over other apps to show '
+                      'the button.',
+                ),
+              ),
+              AppButtonRow(
+                children: <Widget>[
+                  FilledButton(
+                    onPressed: () => unawaited(voice.openOverlaySettings()),
+                    child: Text(
+                      context.tr(
+                        'settings.general.floatingVoice.allowOverlay',
+                        'Allow display over other apps',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (voice.problem case final String problem)
+              AppFormError(error: problem),
+            AppDropdown(
+              label: context.tr(
+                'settings.general.floatingVoice.position',
+                'Floating voice button position',
+              ),
+              value: widget.settings.voiceButtonSideValue,
+              options: widget.sides,
+              optionLabels: <String, String>{
+                'Left': context.tr('settings.option.left', 'Left'),
+                'Right': context.tr('settings.option.right', 'Right'),
+              },
+              onChanged: (String value) => widget.settings.updateGeneralSetting(
+                DashboardSettingsController.voiceButtonSideKey,
+                value,
+              ),
+            ),
+          ],
+        ],
+      );
+    },
+  );
+}
+
+/// The dictation model: a small English speech-to-text model the engine runs on
+/// its own machine, chosen from a dropdown and fetched with the button beside it.
+/// Models added to the engine's speech models folder by hand are listed too and
+/// need no download. The icon beside each name says whether it is on this machine.
+final class _AudioSettingsSection extends StatelessWidget {
+  const _AudioSettingsSection({required this.controller});
+
+  final DashboardSettingsController controller;
+
+  static String _megabytes(int bytes) =>
+      '${(bytes / (1024 * 1024)).round()} MB';
+
+  static String _label(LocalSpeechModel model) =>
+      '${model.name} · ${_megabytes(model.sizeBytes)}';
+
+  /// Whether the model is on this machine: a tick when it is, a cloud with a
+  /// down arrow when it still has to be downloaded.
+  static Widget _stateIcon(BuildContext context, LocalSpeechModel model) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return model.isReady
+        ? Icon(
+            FluentIcons.checkmark_circle_20_filled,
+            size: 18,
+            color: colors.primary,
+            semanticLabel: context.tr(
+              'settings.audio.downloaded',
+              'Downloaded',
+            ),
+          )
+        : Icon(
+            FluentIcons.cloud_arrow_down_20_regular,
+            size: 18,
+            color: colors.onSurfaceVariant,
+            semanticLabel: context.tr(
+              'settings.audio.notDownloaded',
+              'Not downloaded',
+            ),
+          );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final LocalSpeechState? state = controller.localSpeech;
+    final TextStyle? note = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    if (state == null) {
+      if (controller.localSpeechError != null) {
+        return AppBanner(
+          tone: AppBannerTone.error,
+          message: context.tr(
+            'settings.audio.loadFailed',
+            'Audio settings could not be loaded.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: controller.loadLocalSpeech,
+              child: Text(context.tr('settings.audio.retry', 'Retry')),
+            ),
+          ],
+        );
+      }
+      return controller.isLoadingLocalSpeech
+          ? const SizedBox(height: 4, child: LinearProgressIndicator())
+          : Text(
+              context.tr(
+                'settings.audio.needsEngine',
+                'Available when the engine is connected.',
+              ),
+              style: note,
+            );
+    }
+    final LocalSpeechModel? selected = state.selected;
+    final bool canDownload =
+        selected != null &&
+        (selected.state == LocalSpeechModelState.notInstalled ||
+            selected.state == LocalSpeechModelState.error);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFieldLabel(
+          context.tr('settings.audio.dictationModel', 'Dictation model'),
+        ),
+        AppFieldRow(
+          field: AppDropdownField<String?>(
+            value: selected?.id,
+            items: <DropdownMenuItem<String?>>[
+              DropdownMenuItem<String?>(
+                value: null,
+                child: Text(context.tr('settings.audio.off', 'Off')),
+              ),
+              for (final LocalSpeechModel model in state.models)
+                DropdownMenuItem<String?>(
+                  value: model.id,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _stateIcon(context, model),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _label(model),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            onChanged: controller.selectLocalSpeech,
+          ),
+          actions: <Widget>[
+            // Disabled while a download runs; the progress bar below shows it.
+            AppIconButton(
+              outlined: true,
+              tooltip: context.tr(
+                'settings.audio.downloadModel',
+                'Download model',
+              ),
+              icon: FluentIcons.arrow_download_20_regular,
+              onPressed: canDownload
+                  ? () => controller.downloadLocalSpeech(selected.id)
+                  : null,
+            ),
+          ],
+        ),
+        // The progress bar exists only while the model is being fetched.
+        if (selected != null && selected.isBusy) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          selected.state == LocalSpeechModelState.downloading
+              ? LinearProgressIndicator(value: selected.progress)
+              : const LinearProgressIndicator(),
+          const SizedBox(height: AppSpacing.row),
+          AppButtonRow(
+            children: <Widget>[
+              Text(
+                selected.state == LocalSpeechModelState.downloading
+                    ? context.tr(
+                        'settings.audio.downloading',
+                        'Downloading {percent}%',
+                        args: <String, Object?>{
+                          'percent': (selected.progress * 100).round(),
+                        },
+                      )
+                    : context.tr('settings.audio.unpacking', 'Unpacking…'),
+              ),
+              TextButton(
+                onPressed: () => controller.removeLocalSpeech(selected.id),
+                child: Text(context.tr('settings.audio.cancel', 'Cancel')),
+              ),
+            ],
+          ),
+        ],
+        if (selected != null &&
+            selected.state == LocalSpeechModelState.error) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          AppBanner(
+            tone: AppBannerTone.error,
+            message:
+                selected.error ??
+                context.tr(
+                  'settings.audio.downloadFailed',
+                  'The download failed.',
+                ),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.row),
+        Text(
+          selected == null
+              ? context.tr(
+                  'settings.audio.chooseModel',
+                  'Choose a model, then download it, to dictate without a cloud '
+                      'service. Recordings stay on this device.',
+                )
+              : context.tr(
+                  'settings.audio.modelDescription',
+                  '{description} Recordings stay on this device.',
+                  args: <String, Object?>{
+                    'description': selected.description,
+                  },
+                ),
+          style: note,
+        ),
+        if (state.directory != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          Text(
+            context.tr(
+              'settings.audio.modelsFolder',
+              'Models you add to {folder} appear here automatically.',
+              args: <String, Object?>{'folder': state.directory},
+            ),
+            style: note,
+          ),
+        ],
+        if (controller.localSpeechError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.row),
+            child: AppFormError(
+              error: _engineProblemText(controller.localSpeechError),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The dictation shortcut on the Audio page (desktop only): it always works
+/// in Subconscious; with the switch on the engine also watches it in every
+/// other app. Greyed out, with the reason, where the keyboard cannot be
+/// watched.
+final class _DictationShortcutSection extends StatelessWidget {
+  const _DictationShortcutSection({required this.controller});
+
+  final DashboardSettingsController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final TextStyle? note = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final DictationShortcutSettings? settings = controller.dictationShortcut;
+    final bool available = settings?.available ?? false;
+    final String keys = settings?.shortcut ?? DictationShortcut.label;
+    final bool canChange =
+        settings != null &&
+        !controller.isSavingDictationShortcut &&
+        (available || settings.enabled);
+    final String? reason = settings == null || available
+        ? null
+        : settings.reason;
+    return Column(
+      key: const ValueKey<String>('dictation-shortcut-settings'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFieldLabel(
+          context.tr('settings.audio.shortcut.label', 'Dictation shortcut'),
+        ),
+        Tooltip(
+          message: available
+              ? context.tr(
+                  'settings.audio.shortcut.tooltip',
+                  'Use {keys} in every app, not only in Subconscious',
+                  args: <String, Object?>{'keys': keys},
+                )
+              : (reason ??
+                    context.tr(
+                      'settings.audio.shortcut.loading',
+                      'Loading the shortcut setting',
+                    )),
+          child: AppSwitchTile(
+            title: context.tr(
+              'settings.audio.shortcut.title',
+              'Use {keys} in every app',
+              args: <String, Object?>{'keys': keys},
+            ),
+            subtitle: context.tr(
+              'settings.audio.shortcut.help',
+              'Press {keys} to start dictating and again to send, or hold '
+                  'it and let go to send. In Subconscious it always works; with '
+                  'this on it works in other apps too, and what you say is sent '
+                  'to the open chat. Subconscious then watches the keyboard for '
+                  'this shortcut only.',
+              args: <String, Object?>{'keys': keys},
+            ),
+            value: settings?.enabled ?? false,
+            onChanged: canChange
+                ? (bool value) =>
+                      unawaited(controller.setDictationShortcutEnabled(value))
+                : null,
+          ),
+        ),
+        if (reason != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          Text(
+            reason,
+            key: const ValueKey<String>('dictation-shortcut-reason'),
+            style: note,
+          ),
+        ],
+        if (controller.dictationShortcutError case final String problem) ...<
+          Widget
+        >[
+          const SizedBox(height: AppSpacing.row),
+          AppFormError(error: problem),
+        ],
+      ],
+    );
+  }
+}
+
+/// The meeting note taker on the Audio page: detects meetings, asks before
+/// taking notes, transcribes them live into a folder with a summary at the
+/// end. It is greyed out, with the reason, until a speech-to-text model can be
+/// used (an on-device model above, or a model in the general models that can
+/// transcribe).
+final class _MeetingNotesSection extends StatelessWidget {
+  const _MeetingNotesSection({required this.controller});
+
+  final DashboardSettingsController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final TextStyle? note = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final MeetingNotesSettings? settings = controller.meetingNotes;
+    final bool available = settings?.available ?? false;
+    // Off can always be chosen; on only when a speech model can be used.
+    final bool canChange =
+        settings != null &&
+        !controller.isSavingMeetingNotes &&
+        (available || settings.enabled);
+    final String? reason = settings == null || available
+        ? null
+        : settings.reason ??
+              context.tr(
+                'settings.audio.meetings.needsModel',
+                'Needs a speech-to-text model. Choose and download one above.',
+              );
+    return Column(
+      key: const ValueKey<String>('meeting-notes-settings'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        // A sub heading, like "Dictation model" above; "Models" is the page heading.
+        AppFieldLabel(
+          context.tr('settings.audio.meetings.label', 'Meeting note taker'),
+        ),
+        Tooltip(
+          message: available
+              ? context.tr(
+                  'settings.audio.meetings.tooltip',
+                  'Turn the meeting note taker on or off',
+                )
+              : (reason ??
+                    context.tr(
+                      'settings.audio.meetings.loading',
+                      'Loading the meeting note taker setting',
+                    )),
+          child: AppSwitchTile(
+            title: context.tr(
+              'settings.audio.meetings.title',
+              'Take notes in meetings',
+            ),
+            subtitle: context.tr(
+              'settings.audio.meetings.help',
+              'Notices when a meeting app uses your microphone and asks '
+                  'before it starts. What is said is transcribed live into a '
+                  'file in the folder you choose, with a summary at the end. '
+                  'No audio is kept.',
+            ),
+            value: settings?.enabled ?? false,
+            onChanged: canChange
+                ? (bool value) =>
+                      unawaited(controller.setMeetingNotesEnabled(value))
+                : null,
+          ),
+        ),
+        if (reason != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          Text(
+            reason,
+            key: const ValueKey<String>('meeting-notes-reason'),
+            style: note,
+          ),
+        ] else if (settings?.model case final String model) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          Text(
+            context.tr(
+              'settings.audio.meetings.transcribesWith',
+              'Transcribes with {model}.',
+              args: <String, Object?>{'model': model},
+            ),
+            style: note,
+          ),
+        ],
+        if (controller.meetingNotesError case final String problem) ...<Widget>[
+          const SizedBox(height: AppSpacing.row),
+          AppFormError(error: problem),
+        ],
+        if (settings == null && controller.meetingNotesError == null)
+          Text(
+            context.tr(
+              'settings.audio.needsEngine',
+              'Available when the engine is connected.',
+            ),
+            style: note,
+          ),
+      ],
+    );
+  }
 }
 
 /// LAN joining and management for this computer's engine: the joining token
@@ -245,8 +835,11 @@ final class _LanAccessSection extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
-      Text('LAN access', style: Theme.of(context).textTheme.titleMedium),
-      const AppFieldLabel('Joining Token'),
+      AppSectionHeading(
+        title: context.tr('settings.lan.heading', 'LAN access'),
+        topSpace: 0,
+      ),
+      AppFieldLabel(context.tr('settings.lan.joiningToken', 'Joining Token')),
       _JoiningTokenField(token: token),
       if (_supportsWindowsFirewall) const _WindowsFirewallSettings(),
     ],
@@ -256,16 +849,31 @@ final class _LanAccessSection extends StatelessWidget {
 /// Plain-language text for an engine problem; the raw error goes to the log.
 String _engineProblemText(Object? error) {
   if (error == null) {
-    return 'The Subconscious engine is not running. Press Retry to start it.';
+    return trs(
+      'settings.engineProblem.notRunning',
+      'The Subconscious engine is not running. Press Retry to start it.',
+    );
   }
   debugPrint('Engine problem: $error');
   if (error is EngineStartException) return error.message;
   if (error is StateError) return error.message;
-  if (error is TimeoutException) return 'The engine did not respond in time.';
-  if (error is EngineApiException) {
-    return 'The engine refused the request (status ${error.statusCode}).';
+  if (error is TimeoutException) {
+    return trs(
+      'settings.engineProblem.timeout',
+      'The engine did not respond in time.',
+    );
   }
-  return 'The engine could not be reached.';
+  if (error is EngineApiException) {
+    return trs(
+      'settings.engineProblem.refused',
+      'The engine refused the request (status {status}).',
+      args: <String, Object?>{'status': error.statusCode},
+    );
+  }
+  return trs(
+    'settings.engineProblem.unreachable',
+    'The engine could not be reached.',
+  );
 }
 
 final class _EngineStatusBanner extends StatelessWidget {
@@ -289,7 +897,7 @@ final class _EngineStatusBanner extends StatelessWidget {
       actions: <Widget>[
         OutlinedButton(
           onPressed: () => unawaited(onRetry()),
-          child: const Text('Retry'),
+          child: Text(context.tr('settings.audio.retry', 'Retry')),
         ),
       ],
     ),
@@ -351,7 +959,10 @@ final class _WindowsFirewallSettingsState
       final int? port = endpoint?.port;
       if (enabled && endpoint == null) {
         throw StateError(
-          'No running local engine was found. Start the engine before enabling LAN access.',
+          context.tr(
+            'settings.firewall.noEngine',
+            'No running local engine was found. Start the engine before enabling LAN access.',
+          ),
         );
       }
       await _windowsFirewallChannel.invokeMethod<void>(
@@ -362,15 +973,29 @@ final class _WindowsFirewallSettingsState
       showAppSnack(
         context,
         enabled
-            ? 'Windows Firewall now allows local-subnet access on TCP $port.'
-            : 'The Subconscious Engine firewall rule was removed.',
+            ? context.tr(
+                'settings.firewall.allowed',
+                'Windows Firewall now allows local-subnet access on TCP {port}.',
+                args: <String, Object?>{'port': port},
+              )
+            : context.tr(
+                'settings.firewall.removed',
+                'The Subconscious Engine firewall rule was removed.',
+              ),
       );
     } on PlatformException catch (error) {
       if (!mounted) return;
       setState(() {
         _error = error.code == 'cancelled'
-            ? 'The Windows administrator prompt was cancelled.'
-            : error.message ?? 'Windows could not update the firewall rule.';
+            ? context.tr(
+                'settings.firewall.cancelled',
+                'The Windows administrator prompt was cancelled.',
+              )
+            : error.message ??
+                  context.tr(
+                    'settings.firewall.failed',
+                    'Windows could not update the firewall rule.',
+                  );
       });
     } on Object catch (error) {
       if (!mounted) return;
@@ -386,33 +1011,65 @@ final class _WindowsFirewallSettingsState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const AppFieldLabel('Engine IP Address'),
+        AppFieldLabel(
+          context.tr('settings.firewall.ipLabel', 'Engine IP Address'),
+        ),
         _EngineConnectionValueField(
           value: endpoint?.host,
           unavailableText: _isLoadingEndpoint
-              ? 'Finding the local engine…'
-              : 'No running local engine detected',
-          copyMessage: 'Engine IP address copied',
+              ? context.tr(
+                  'settings.firewall.finding',
+                  'Finding the local engine…',
+                )
+              : context.tr(
+                  'settings.firewall.none',
+                  'No running local engine detected',
+                ),
+          copyMessage: context.tr(
+            'settings.firewall.ipCopied',
+            'Engine IP address copied',
+          ),
           icon: FluentIcons.globe_20_regular,
         ),
-        const AppFieldLabel('Engine Port'),
+        AppFieldLabel(context.tr('settings.firewall.portLabel', 'Engine Port')),
         _EngineConnectionValueField(
           value: endpoint?.port.toString(),
           unavailableText: _isLoadingEndpoint
-              ? 'Finding the local engine…'
-              : 'No running local engine detected',
-          copyMessage: 'Engine port copied',
+              ? context.tr(
+                  'settings.firewall.finding',
+                  'Finding the local engine…',
+                )
+              : context.tr(
+                  'settings.firewall.none',
+                  'No running local engine detected',
+                ),
+          copyMessage: context.tr(
+            'settings.firewall.portCopied',
+            'Engine port copied',
+          ),
           icon: FluentIcons.plug_connected_20_regular,
         ),
-        const AppFieldLabel('Mobile and LAN Access'),
-        const Text(
-          'Allow devices on the local subnet to reach this computer’s engine. Windows will request administrator approval. The engine must also be started with --lan.',
+        AppFieldLabel(
+          context.tr('settings.firewall.accessLabel', 'Mobile and LAN Access'),
+        ),
+        Text(
+          context.tr(
+            'settings.firewall.accessHelp',
+            'Allow devices on the local subnet to reach this computer’s engine. Windows will request administrator approval. The engine must also be started with --lan.',
+          ),
         ),
         const SizedBox(height: 8),
         Text(
           endpoint == null
-              ? 'No firewall port is currently available.'
-              : 'Rule scope: TCP ${endpoint.port} · LocalSubnet · active Private/Public profile',
+              ? context.tr(
+                  'settings.firewall.noPort',
+                  'No firewall port is currently available.',
+                )
+              : context.tr(
+                  'settings.firewall.scope',
+                  'Rule scope: TCP {port} · LocalSubnet · active Private/Public profile',
+                  args: <String, Object?>{'port': endpoint.port},
+                ),
           style: Theme.of(context).textTheme.bodySmall,
         ),
         if (_error != null) AppFormError(error: _error!),
@@ -421,7 +1078,9 @@ final class _WindowsFirewallSettingsState
           children: <Widget>[
             OutlinedButton(
               onPressed: _isUpdating ? null : () => _setFirewallRule(false),
-              child: const Text('Remove access'),
+              child: Text(
+                context.tr('settings.firewall.remove', 'Remove access'),
+              ),
             ),
             FilledButton.icon(
               onPressed: _isUpdating || _isLoadingEndpoint || endpoint == null
@@ -429,7 +1088,12 @@ final class _WindowsFirewallSettingsState
                   : () => _setFirewallRule(true),
               icon: const Icon(FluentIcons.shield_20_regular, size: 16),
               label: Text(
-                _isUpdating ? 'Waiting for Windows…' : 'Allow access',
+                _isUpdating
+                    ? context.tr(
+                        'settings.firewall.waiting',
+                        'Waiting for Windows…',
+                      )
+                    : context.tr('settings.firewall.allow', 'Allow access'),
               ),
             ),
           ],
@@ -529,7 +1193,10 @@ final class _RemoteEngineConnectionFormState
       if (error == null) _token.clear();
     });
     if (error == null) {
-      showAppSnack(context, 'Connected to the engine.');
+      showAppSnack(
+        context,
+        context.tr('settings.remote.connected', 'Connected to the engine.'),
+      );
     }
   }
 
@@ -537,11 +1204,14 @@ final class _RemoteEngineConnectionFormState
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
-      const Text(
-        'Connect to an engine on this Wi-Fi network. Enter the address and port shown by the engine, then its joining token.',
+      Text(
+        context.tr(
+          'settings.remote.intro',
+          'Connect to an engine on this Wi-Fi network. Enter the address and port shown by the engine, then its joining token.',
+        ),
       ),
       AppTextField(
-        label: 'Engine host or IP address',
+        label: context.tr('settings.remote.host', 'Engine host or IP address'),
         controller: _host,
         enabled: !_isConnecting,
         autocorrect: false,
@@ -551,26 +1221,41 @@ final class _RemoteEngineConnectionFormState
         hintText: '192.168.1.42',
       ),
       AppTextField(
-        label: 'Engine port',
+        label: context.tr('settings.remote.port', 'Engine port'),
         controller: _port,
         enabled: !_isConnecting,
         keyboardType: TextInputType.number,
         textInputAction: TextInputAction.next,
-        hintText: 'Port shown by the engine',
+        hintText: context.tr(
+          'settings.remote.portHint',
+          'Port shown by the engine',
+        ),
       ),
       AppTextField(
-        label: 'Joining token',
+        label: context.tr('settings.remote.token', 'Joining token'),
         controller: _token,
         enabled: !_isConnecting,
         autocorrect: false,
         enableSuggestions: false,
         obscureText: true,
         hintText: widget.controller.hasExplicitToken
-            ? 'A token is already configured'
-            : 'Paste the joining token',
+            ? context.tr(
+                'settings.remote.tokenConfigured',
+                'A token is already configured',
+              )
+            : context.tr(
+                'settings.remote.tokenHint',
+                'Paste the joining token',
+              ),
         helperText: widget.controller.hasExplicitToken
-            ? 'Leave blank to reuse the configured token for this session.'
-            : 'The token is retained only for this app session.',
+            ? context.tr(
+                'settings.remote.tokenReuse',
+                'Leave blank to reuse the configured token for this session.',
+              )
+            : context.tr(
+                'settings.remote.tokenSession',
+                'The token is retained only for this app session.',
+              ),
         onSubmitted: (_) => _isConnecting ? null : _connect(),
       ),
       if (_error != null) AppFormError(error: _error!),
@@ -580,12 +1265,20 @@ final class _RemoteEngineConnectionFormState
         child: FilledButton.icon(
           onPressed: _isConnecting ? null : _connect,
           icon: const Icon(FluentIcons.plug_connected_20_regular, size: 16),
-          label: Text(_isConnecting ? 'Connecting…' : 'Connect'),
+          label: Text(
+            _isConnecting
+                ? context.tr('settings.remote.connecting', 'Connecting…')
+                : context.tr('settings.remote.connect', 'Connect'),
+          ),
         ),
       ),
     ],
   );
 }
+
+/// The two kinds of model on the Models page: the general-purpose ones (chat
+/// models and the like) and the speech-to-text model used for dictation.
+enum _ModelsTab { general, audio }
 
 final class _ModelsSettingsPage extends StatefulWidget {
   const _ModelsSettingsPage({required this.controller});
@@ -597,6 +1290,7 @@ final class _ModelsSettingsPage extends StatefulWidget {
 }
 
 final class _ModelsSettingsPageState extends State<_ModelsSettingsPage> {
+  _ModelsTab _tab = _ModelsTab.general;
   String? _expandedModelId;
   bool _isCreating = false;
 
@@ -629,69 +1323,152 @@ final class _ModelsSettingsPageState extends State<_ModelsSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool audio = _tab == _ModelsTab.audio;
+    return _SettingsBody(
+      title: context.tr('settings.models.title', 'Models'),
+      children: <Widget>[
+        // The tabs and the open tab's actions share one row; the actions wrap
+        // under the tabs when the panel is too narrow for both.
+        Padding(
+          padding: const EdgeInsets.only(bottom: 18),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 8,
+            children: <Widget>[
+              AppSegmentedControl<_ModelsTab>(
+                expand: false,
+                selected: _tab,
+                onChanged: (_ModelsTab tab) => setState(() => _tab = tab),
+                segments: <AppSegment<_ModelsTab>>[
+                  AppSegment<_ModelsTab>(
+                    value: _ModelsTab.general,
+                    label: context.tr('settings.models.tabGeneral', 'General'),
+                  ),
+                  AppSegment<_ModelsTab>(
+                    value: _ModelsTab.audio,
+                    label: context.tr('settings.models.tabAudio', 'Audio'),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    // Audio: re-reads the speech models folder, so a model
+                    // the user just added appears in the list.
+                    onPressed: audio
+                        ? widget.controller.loadLocalSpeech
+                        : _reload,
+                    icon: const Icon(
+                      FluentIcons.arrow_clockwise_20_regular,
+                      size: 16,
+                    ),
+                    label: Text(context.tr('settings.models.reload', 'Reload')),
+                  ),
+                  if (!audio)
+                    FilledButton.icon(
+                      onPressed: _startCreating,
+                      icon: const Icon(FluentIcons.add_20_regular, size: 16),
+                      label: Text(
+                        context.tr(
+                          'settings.models.newConfiguration',
+                          'New configuration',
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (audio) ...<Widget>[
+          _AudioSettingsSection(controller: widget.controller),
+          if (DictationShortcut.isSupported) ...<Widget>[
+            const SizedBox(height: AppSpacing.row * 2),
+            _DictationShortcutSection(controller: widget.controller),
+          ],
+          const SizedBox(height: AppSpacing.row * 2),
+          _MeetingNotesSection(controller: widget.controller),
+        ] else
+          ..._generalChildren(),
+      ],
+    );
+  }
+
+  /// The model configurations for chat and other general-purpose models.
+  List<Widget> _generalChildren() {
     final bool expandedModelExists = widget.controller.modelConfigurations.any(
       (ModelConfiguration configuration) =>
           configuration.id == _expandedModelId,
     );
     final bool hasOpenEditor = _isCreating || expandedModelExists;
-    return _SettingsBody(
-      title: 'Models',
-      children: <Widget>[
-        _SettingsToolbar(
-          reload: _reload,
-          addLabel: 'New configuration',
-          add: _startCreating,
-        ),
-        const Text(
+    return <Widget>[
+      Text(
+        context.tr(
+          'settings.models.intro',
           'Configurations are stored encrypted by the local engine. Saved API keys are never returned to this app.',
         ),
-        if (widget.controller.isLoadingModels) const LinearProgressIndicator(),
-        if (!hasOpenEditor && widget.controller.modelsError != null)
-          AppFormError(error: widget.controller.modelsError!),
-        if (!widget.controller.isLoadingModels &&
-            widget.controller.modelConfigurations.isEmpty &&
-            !_isCreating)
-          const AppEmptyMessage(
+      ),
+      if (widget.controller.isLoadingModels) const LinearProgressIndicator(),
+      if (!hasOpenEditor && widget.controller.modelsError != null)
+        AppFormError(error: widget.controller.modelsError!),
+      if (!widget.controller.isLoadingModels &&
+          widget.controller.modelConfigurations.isEmpty &&
+          !_isCreating)
+        AppEmptyMessage(
+          context.tr(
+            'settings.models.empty',
             'No model configurations yet. Add one to get started.',
           ),
-        if (_isCreating)
-          _SettingsExpansionCard(
-            title: 'New configuration',
-            subtitle: 'Configure a model provider and model',
-            trailing: 'unsaved',
-            expanded: true,
-            onToggle: _closeEditor,
-            editor: _ModelEditor(
-              key: const ValueKey<String>('new-model-configuration'),
-              controller: widget.controller,
-              onSaved: _closeEditor,
-              onDeleted: _closeEditor,
-              onCancel: _closeEditor,
-            ),
+        ),
+      if (_isCreating)
+        _SettingsExpansionCard(
+          title: context.tr(
+            'settings.models.newConfiguration',
+            'New configuration',
           ),
-        for (final ModelConfiguration configuration
-            in widget.controller.modelConfigurations)
-          _SettingsExpansionCard(
-            title: configuration.alias?.trim().isNotEmpty ?? false
-                ? configuration.alias!
-                : configuration.model,
-            subtitle: '${configuration.provider} · ${configuration.model}',
-            trailing: configuration.hasApiKey ? 'API key saved' : null,
-            expanded: _expandedModelId == configuration.id,
-            onToggle: () => _toggleModel(configuration.id),
-            editor: _expandedModelId == configuration.id
-                ? _ModelEditor(
-                    key: ValueKey<String>(configuration.id),
-                    controller: widget.controller,
-                    existing: configuration,
-                    onSaved: _closeEditor,
-                    onDeleted: _closeEditor,
-                    onCancel: _closeEditor,
-                  )
-                : null,
+          subtitle: context.tr(
+            'settings.models.newSubtitle',
+            'Configure a model provider and model',
           ),
-      ],
-    );
+          trailing: context.tr('settings.models.unsaved', 'unsaved'),
+          expanded: true,
+          onToggle: _closeEditor,
+          editor: _ModelEditor(
+            key: const ValueKey<String>('new-model-configuration'),
+            controller: widget.controller,
+            onSaved: _closeEditor,
+            onDeleted: _closeEditor,
+            onCancel: _closeEditor,
+          ),
+        ),
+      for (final ModelConfiguration configuration
+          in widget.controller.modelConfigurations)
+        _SettingsExpansionCard(
+          title: configuration.alias?.trim().isNotEmpty ?? false
+              ? configuration.alias!
+              : configuration.model,
+          subtitle: '${configuration.provider} · ${configuration.model}',
+          trailing: configuration.hasApiKey
+              ? context.tr('settings.models.apiKeySaved', 'API key saved')
+              : null,
+          expanded: _expandedModelId == configuration.id,
+          onToggle: () => _toggleModel(configuration.id),
+          editor: _expandedModelId == configuration.id
+              ? _ModelEditor(
+                  key: ValueKey<String>(configuration.id),
+                  controller: widget.controller,
+                  existing: configuration,
+                  onSaved: _closeEditor,
+                  onDeleted: _closeEditor,
+                  onCancel: _closeEditor,
+                )
+              : null,
+        ),
+    ];
   }
 }
 
@@ -742,19 +1519,41 @@ final class _ModelEditor extends StatefulWidget {
 }
 
 /// What a model reads. Text is always supported, so it is not a choice.
-const List<(String, String)> _inputChoices = <(String, String)>[
-  ('vision', 'Accepts images'),
-  ('audio_input', 'Accepts audio'),
-  ('video_input', 'Accepts video'),
-  ('file_input', 'Accepts documents'),
+const List<String> _inputChoices = <String>[
+  'vision',
+  'audio_input',
+  'video_input',
+  'file_input',
 ];
 
-const List<(String, String)> _voiceChoices = <(String, String)>[
-  ('chat', 'Chat model'),
-  ('speech_to_text', 'Speech to text (dictation)'),
-  ('text_to_speech', 'Text to speech (read aloud)'),
-  ('realtime', 'Realtime voice'),
+const List<String> _voiceChoices = <String>[
+  'chat',
+  'speech_to_text',
+  'text_to_speech',
+  'realtime',
 ];
+
+/// The label of a capability flag in the model editor.
+String _capabilityLabel(BuildContext context, String flag) => switch (flag) {
+  'vision' => context.tr('settings.models.cap.vision', 'Accepts images'),
+  'audio_input' => context.tr('settings.models.cap.audioInput', 'Accepts audio'),
+  'video_input' => context.tr('settings.models.cap.videoInput', 'Accepts video'),
+  'file_input' => context.tr(
+    'settings.models.cap.fileInput',
+    'Accepts documents',
+  ),
+  'chat' => context.tr('settings.models.cap.chat', 'Chat model'),
+  'speech_to_text' => context.tr(
+    'settings.models.cap.speechToText',
+    'Speech to text (dictation)',
+  ),
+  'text_to_speech' => context.tr(
+    'settings.models.cap.textToSpeech',
+    'Text to speech (read aloud)',
+  ),
+  'realtime' => context.tr('settings.models.cap.realtime', 'Realtime voice'),
+  _ => flag,
+};
 
 /// Where the Browse button gets its models, if anywhere.
 enum _ModelSource { none, catalogue, endpoint }
@@ -770,9 +1569,14 @@ String _compactTokens(int tokens) {
 }
 
 /// The engine's own message for a failed request, else the error as text.
-String _modelRequestMessage(Object error) {
+String _modelRequestMessage(BuildContext context, Object error) {
   if (error is EngineApiException) return error.engineMessage ?? '$error';
-  if (error is TimeoutException) return 'The request timed out.';
+  if (error is TimeoutException) {
+    return context.tr(
+      'settings.models.requestTimedOut',
+      'The request timed out.',
+    );
+  }
   return '$error';
 }
 
@@ -878,8 +1682,15 @@ final class _ModelEditorState extends State<_ModelEditor> {
     final List<String> parts = <String>[
       if (named) model.id,
       if (model.contextWindow != null)
-        '${_compactTokens(model.contextWindow!)} context',
-      if (!model.matched) 'Not in the catalogue',
+        context.tr(
+          'settings.models.contextSize',
+          '{size} context',
+          args: <String, Object?>{
+            'size': _compactTokens(model.contextWindow!),
+          },
+        ),
+      if (!model.matched)
+        context.tr('settings.models.notInCatalogue', 'Not in the catalogue'),
     ];
     return parts.isEmpty ? null : parts.join('  ·  ');
   }
@@ -912,10 +1723,23 @@ final class _ModelEditorState extends State<_ModelEditor> {
       final CatalogModel? picked = await showAppOptionPicker<CatalogModel>(
         context: context,
         title: source == _ModelSource.catalogue
-            ? 'Models from ${entry!.displayName}'
-            : 'Models from your endpoint',
-        searchHint: 'Search models',
-        emptyMessage: 'This provider lists no models.',
+            ? context.tr(
+                'settings.models.picker.fromProvider',
+                'Models from {provider}',
+                args: <String, Object?>{'provider': entry!.displayName},
+              )
+            : context.tr(
+                'settings.models.picker.fromEndpoint',
+                'Models from your endpoint',
+              ),
+        searchHint: context.tr(
+          'settings.models.picker.search',
+          'Search models',
+        ),
+        emptyMessage: context.tr(
+          'settings.models.picker.empty',
+          'This provider lists no models.',
+        ),
         selected: current,
         options: <AppPickerOption<CatalogModel>>[
           for (final CatalogModel model in models.models)
@@ -943,7 +1767,7 @@ final class _ModelEditorState extends State<_ModelEditor> {
       if (!mounted) return;
       setState(() {
         _isBrowsing = false;
-        _error = _modelRequestMessage(error);
+        _error = _modelRequestMessage(context, error);
       });
     }
   }
@@ -959,12 +1783,20 @@ final class _ModelEditorState extends State<_ModelEditor> {
         (contextText.isNotEmpty &&
             (parsedContext == null || parsedContext <= 0))) {
       setState(
-        () => _error = 'Model is required and context window must be positive.',
+        () => _error = context.tr(
+          'settings.models.error.required',
+          'Model is required and context window must be positive.',
+        ),
       );
       return;
     }
     if (_isCustom && _enteredBaseUrl.isEmpty) {
-      setState(() => _error = 'A custom endpoint needs a base URL.');
+      setState(
+        () => _error = context.tr(
+          'settings.models.error.customUrl',
+          'A custom endpoint needs a base URL.',
+        ),
+      );
       return;
     }
     if (_enteredBaseUrl.isNotEmpty &&
@@ -973,7 +1805,10 @@ final class _ModelEditorState extends State<_ModelEditor> {
           caseSensitive: false,
         ).hasMatch(_enteredBaseUrl)) {
       setState(
-        () => _error = 'The base URL must start with http:// or https://.',
+        () => _error = context.tr(
+          'settings.models.error.urlScheme',
+          'The base URL must start with http:// or https://.',
+        ),
       );
       return;
     }
@@ -1038,6 +1873,11 @@ final class _ModelEditorState extends State<_ModelEditor> {
       null => 'Auto',
     },
     options: const <String>['Auto', 'Yes', 'No'],
+    optionLabels: <String, String>{
+      'Auto': context.tr('settings.models.cap.auto', 'Auto'),
+      'Yes': context.tr('settings.models.cap.yes', 'Yes'),
+      'No': context.tr('settings.models.cap.no', 'No'),
+    },
     enabled: !_isSubmitting,
     onChanged: (String value) => setState(() {
       if (value == 'Auto') {
@@ -1054,14 +1894,17 @@ final class _ModelEditorState extends State<_ModelEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const AppFieldLabel('Model'),
+        AppFieldLabel(context.tr('settings.models.model', 'Model')),
         AppFieldRow(
           field: AppTextField(
             controller: _model,
             enabled: !_isSubmitting,
             hintText: source == _ModelSource.none
-                ? 'Model name'
-                : 'Model name, or browse the list',
+                ? context.tr('settings.models.modelName', 'Model name')
+                : context.tr(
+                    'settings.models.modelNameBrowse',
+                    'Model name, or browse the list',
+                  ),
             onChanged: (String _) => setState(() {}),
           ),
           actions: <Widget>[
@@ -1070,8 +1913,11 @@ final class _ModelEditorState extends State<_ModelEditor> {
                 outlined: true,
                 busy: _isBrowsing,
                 tooltip: source == _ModelSource.catalogue
-                    ? 'Browse models'
-                    : 'Fetch models from the endpoint',
+                    ? context.tr('settings.models.browse', 'Browse models')
+                    : context.tr(
+                        'settings.models.fetch',
+                        'Fetch models from the endpoint',
+                      ),
                 icon: FluentIcons.list_20_regular,
                 onPressed: _isSubmitting || _isBrowsing ? null : _browse,
               ),
@@ -1092,8 +1938,11 @@ final class _ModelEditorState extends State<_ModelEditor> {
         ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
     if (!model.matched) {
       return Text(
-        'Not in the catalogue, so only text is assumed. Set what it accepts '
-        'below.',
+        context.tr(
+          'settings.models.notInCatalogueHelp',
+          'Not in the catalogue, so only text is assumed. Set what it accepts '
+              'below.',
+        ),
         style: style,
       );
     }
@@ -1103,7 +1952,7 @@ final class _ModelEditorState extends State<_ModelEditor> {
       runSpacing: AppSpacing.control,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
-        Text('Reads', style: style),
+        Text(context.tr('settings.models.reads', 'Reads'), style: style),
         for (final InputMode mode in model.inputModes)
           Tooltip(
             message: mode.label,
@@ -1133,13 +1982,16 @@ final class _ModelEditorState extends State<_ModelEditor> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           AppTextField(
-            label: 'Alias',
+            label: context.tr('settings.models.alias', 'Alias'),
             controller: _alias,
             enabled: !_isSubmitting,
-            hintText: 'Configuration name',
+            hintText: context.tr(
+              'settings.models.aliasHint',
+              'Configuration name',
+            ),
           ),
           AppDropdown(
-            label: 'Provider',
+            label: context.tr('settings.models.provider', 'Provider'),
             value: providerValue,
             options: providerNames,
             enabled: !_isSubmitting,
@@ -1150,7 +2002,7 @@ final class _ModelEditorState extends State<_ModelEditor> {
           ),
           if (_isCustom)
             AppDropdown(
-              label: 'API type',
+              label: context.tr('settings.models.apiType', 'API type'),
               value: _apiType.label,
               options: <String>[
                 for (final ApiType type in ApiType.custom) type.label,
@@ -1164,58 +2016,90 @@ final class _ModelEditorState extends State<_ModelEditor> {
               }),
             ),
           AppTextField(
-            label: 'Base URL',
+            label: context.tr('settings.models.baseUrl', 'Base URL'),
             controller: _baseUrl,
             enabled: !_isSubmitting,
             keyboardType: TextInputType.url,
             hintText: _isCustom
-                ? 'https://host/v1 (required)'
+                ? context.tr(
+                    'settings.models.baseUrlRequired',
+                    'https://host/v1 (required)',
+                  )
                 : defaultUrl != null
-                ? 'Default: $defaultUrl'
-                : 'Optional endpoint URL',
+                ? context.tr(
+                    'settings.models.baseUrlDefault',
+                    'Default: {url}',
+                    args: <String, Object?>{'url': defaultUrl},
+                  )
+                : context.tr(
+                    'settings.models.baseUrlOptional',
+                    'Optional endpoint URL',
+                  ),
             onChanged: (String _) => setState(() {}),
           ),
           AppTextField(
-            label: 'API Key',
+            label: context.tr('settings.models.apiKey', 'API Key'),
             controller: _apiKey,
             enabled: !_isSubmitting,
             obscureText: true,
             helperText: widget.existing?.hasApiKey ?? false
-                ? 'Leave blank to keep the saved API key.'
-                : 'Stored encrypted by the engine.',
+                ? context.tr(
+                    'settings.models.apiKeyKeep',
+                    'Leave blank to keep the saved API key.',
+                  )
+                : context.tr(
+                    'settings.models.apiKeyStored',
+                    'Stored encrypted by the engine.',
+                  ),
           ),
           _modelField(),
           AppTextField(
-            label: 'Context Window (tokens)',
+            label: context.tr(
+              'settings.models.contextWindow',
+              'Context Window (tokens)',
+            ),
             controller: _contextWindow,
             enabled: !_isSubmitting,
             keyboardType: TextInputType.number,
-            hintText: 'Optional token limit',
+            hintText: context.tr(
+              'settings.models.contextWindowHint',
+              'Optional token limit',
+            ),
           ),
           AppDisclosure(
-            title: 'Advanced',
-            subtitle:
-                'Correct what the model accepts and which voice features it '
-                'offers. Most models work without changing these.',
+            title: context.tr('settings.models.advanced', 'Advanced'),
+            subtitle: context.tr(
+              'settings.models.advancedHelp',
+              'Correct what the model accepts and which voice features it '
+                  'offers. Most models work without changing these.',
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                const AppFieldLabel('Inputs'),
-                const Text(
-                  'Text is always supported. Auto lets the engine decide from '
-                  'what the model catalogue says about the model. Set a value '
-                  'only to correct it. The chat composer shows attach, audio '
-                  'and video controls for the inputs a model accepts.',
+                AppFieldLabel(context.tr('settings.models.inputs', 'Inputs')),
+                Text(
+                  context.tr(
+                    'settings.models.inputsHelp',
+                    'Text is always supported. Auto lets the engine decide from '
+                        'what the model catalogue says about the model. Set a value '
+                        'only to correct it. The chat composer shows attach, audio '
+                        'and video controls for the inputs a model accepts.',
+                  ),
                 ),
-                for (final (String flag, String label) in _inputChoices)
-                  _capabilityDropdown(flag, label),
-                const AppFieldLabel('Chat and voice'),
-                const Text(
-                  'Features such as dictation, read aloud and realtime voice '
-                  'appear when a model supports them.',
+                for (final String flag in _inputChoices)
+                  _capabilityDropdown(flag, _capabilityLabel(context, flag)),
+                AppFieldLabel(
+                  context.tr('settings.models.chatVoice', 'Chat and voice'),
                 ),
-                for (final (String flag, String label) in _voiceChoices)
-                  _capabilityDropdown(flag, label),
+                Text(
+                  context.tr(
+                    'settings.models.chatVoiceHelp',
+                    'Features such as dictation, read aloud and realtime voice '
+                        'appear when a model supports them.',
+                  ),
+                ),
+                for (final String flag in _voiceChoices)
+                  _capabilityDropdown(flag, _capabilityLabel(context, flag)),
               ],
             ),
           ),
@@ -1226,15 +2110,19 @@ final class _ModelEditorState extends State<_ModelEditor> {
               if (widget.existing != null)
                 TextButton(
                   onPressed: _isSubmitting ? null : _delete,
-                  child: const Text('Delete'),
+                  child: Text(context.tr('settings.models.delete', 'Delete')),
                 ),
               TextButton(
                 onPressed: _isSubmitting ? null : widget.onCancel,
-                child: const Text('Cancel'),
+                child: Text(context.tr('settings.models.cancel', 'Cancel')),
               ),
               FilledButton(
                 onPressed: _isSubmitting ? null : _save,
-                child: Text(_isSubmitting ? 'Saving…' : 'Save'),
+                child: Text(
+                  _isSubmitting
+                      ? context.tr('settings.models.saving', 'Saving…')
+                      : context.tr('settings.models.save', 'Save'),
+                ),
               ),
             ],
           ),
@@ -1291,15 +2179,18 @@ final class _ToolsSettingsPageState extends State<_ToolsSettingsPage> {
     );
     final bool hasOpenEditor = _isCreating || expandedToolExists;
     return _SettingsBody(
-      title: 'Tools',
+      title: context.tr('settings.tools.title', 'Tools'),
       children: <Widget>[
         _SettingsToolbar(
           reload: _reload,
-          addLabel: 'New tool',
+          addLabel: context.tr('settings.tools.new', 'New tool'),
           add: _startCreating,
         ),
-        const Text(
-          'Register MCP servers, command line tools and external ACP agents the assistant can use. Credentials are stored encrypted and are never returned to this app.',
+        Text(
+          context.tr(
+            'settings.tools.intro',
+            'Register MCP servers, command line tools and external ACP agents the assistant can use. Credentials are stored encrypted and are never returned to this app.',
+          ),
         ),
         if (widget.controller.isLoadingTools) const LinearProgressIndicator(),
         if (!hasOpenEditor && widget.controller.toolsError != null)
@@ -1307,14 +2198,20 @@ final class _ToolsSettingsPageState extends State<_ToolsSettingsPage> {
         if (!widget.controller.isLoadingTools &&
             widget.controller.tools.isEmpty &&
             !_isCreating)
-          const AppEmptyMessage(
-            'No configured tools yet. Add one to make it available in policies.',
+          AppEmptyMessage(
+            context.tr(
+              'settings.tools.empty',
+              'No configured tools yet. Add one to make it available in policies.',
+            ),
           ),
         if (_isCreating)
           _SettingsExpansionCard(
-            title: 'New tool',
-            subtitle: 'Register an MCP server, command line tool or ACP agent',
-            trailing: 'unsaved',
+            title: context.tr('settings.tools.new', 'New tool'),
+            subtitle: context.tr(
+              'settings.tools.newSubtitle',
+              'Register an MCP server, command line tool or ACP agent',
+            ),
+            trailing: context.tr('settings.tools.unsaved', 'unsaved'),
             expanded: true,
             onToggle: _closeEditor,
             editor: _ToolEditor(
@@ -1331,15 +2228,21 @@ final class _ToolsSettingsPageState extends State<_ToolsSettingsPage> {
                 ? tool.alias!
                 : tool.name,
             subtitle: <String>[
-              _toolTypeLabel(tool.toolType),
+              _toolTypeText(context, tool.toolType),
               if (_toolLocation(tool) != null) _toolLocation(tool)!,
             ].join(' · '),
             trailing: tool.authType == 'oauth'
                 ? (tool.oauthConnected ?? false)
-                      ? 'Connected'
-                      : 'Not connected'
+                      ? context.tr('settings.tools.connected', 'Connected')
+                      : context.tr(
+                          'settings.tools.notConnected',
+                          'Not connected',
+                        )
                 : tool.hasAuthConfig
-                ? 'Credentials saved'
+                ? context.tr(
+                    'settings.tools.credentialsSaved',
+                    'Credentials saved',
+                  )
                 : tool.status,
             expanded: _expandedToolUuid == tool.uuid,
             onToggle: () => _toggleTool(tool.uuid),
@@ -1405,6 +2308,18 @@ String _toolTypeLabel(String toolType) => switch (toolType) {
   'api' => 'API (legacy)',
   _ => toolType,
 };
+
+/// The tool type as shown on screen; [_toolTypeLabel] is the stored English
+/// value the type dropdown compares.
+String _toolTypeText(BuildContext context, String toolType) =>
+    switch (toolType) {
+      'mcp' => context.tr('settings.tools.type.mcp', 'MCP server'),
+      'cli' => context.tr('settings.tools.type.cli', 'Command line tool'),
+      'acp' => context.tr('settings.tools.type.acp', 'ACP agent'),
+      'script' => context.tr('settings.tools.type.script', 'Script (legacy)'),
+      'api' => context.tr('settings.tools.type.api', 'API (legacy)'),
+      _ => toolType,
+    };
 
 String? _toolLocation(ToolRegistryEntry tool) {
   final String? value = switch (tool.toolType) {
@@ -1605,18 +2520,33 @@ final class _ToolEditorState extends State<_ToolEditor> {
   String? _validate() {
     if (_alias.text.trim().isEmpty) {
       return _isScript || _toolType == 'api'
-          ? 'Alias and the selected tool location are required.'
-          : 'Alias is required.';
+          ? context.tr(
+              'settings.tools.error.aliasLocation',
+              'Alias and the selected tool location are required.',
+            )
+          : context.tr(
+              'settings.tools.error.alias',
+              'Alias is required.',
+            );
     }
     if (_isScript && _scriptPath.text.trim().isEmpty) {
-      return 'Alias and the selected tool location are required.';
+      return context.tr(
+        'settings.tools.error.aliasLocation',
+        'Alias and the selected tool location are required.',
+      );
     }
     if (_isEndpoint) {
       final String url = _endpointUrl.text.trim();
       if (url.isEmpty) {
         return _toolType == 'api'
-            ? 'Alias and the selected tool location are required.'
-            : 'Endpoint URL is required.';
+            ? context.tr(
+                'settings.tools.error.aliasLocation',
+                'Alias and the selected tool location are required.',
+              )
+            : context.tr(
+                'settings.tools.error.endpoint',
+                'Endpoint URL is required.',
+              );
       }
       if (_toolType == 'mcp') {
         final Uri? uri = Uri.tryParse(url);
@@ -1624,19 +2554,34 @@ final class _ToolEditorState extends State<_ToolEditor> {
             !(uri.scheme == 'http' || uri.scheme == 'https') ||
             uri.host.isEmpty) {
           return _isOAuth
-              ? 'OAuth needs an endpoint URL starting with http:// or https://.'
-              : 'Endpoint URL must start with http:// or https://.';
+              ? context.tr(
+                  'settings.tools.error.oauthEndpoint',
+                  'OAuth needs an endpoint URL starting with http:// or https://.',
+                )
+              : context.tr(
+                  'settings.tools.error.endpointScheme',
+                  'Endpoint URL must start with http:// or https://.',
+                );
         }
       }
     }
     if (_hasCommand && _command.text.trim().isEmpty) {
-      return 'Command is required.';
+      return context.tr(
+        'settings.tools.error.command',
+        'Command is required.',
+      );
     }
     if (_isCli && _description.text.trim().isEmpty) {
-      return 'Description is required for command line tools.';
+      return context.tr(
+        'settings.tools.error.cliDescription',
+        'Description is required for command line tools.',
+      );
     }
     if (_hasEnv && _parseEnv() == null) {
-      return 'Environment lines must look like KEY=value.';
+      return context.tr(
+        'settings.tools.error.env',
+        'Environment lines must look like KEY=value.',
+      );
     }
     return null;
   }
@@ -1770,21 +2715,35 @@ final class _ToolEditorState extends State<_ToolEditor> {
       _oauthPaste.clear();
       final Uri? uri = Uri.tryParse(url);
       if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-        problem = 'The sign-in address is not a web link.';
+        problem = context.tr(
+          'settings.tools.oauth.notWebLink',
+          'The sign-in address is not a web link.',
+        );
       } else {
         try {
           if (!await widget.controller.urlLauncher(uri)) {
-            problem =
-                'Could not open the browser. Open this address '
-                'yourself: $url';
+            if (!mounted) return;
+            problem = context.tr(
+              'settings.tools.oauth.openYourself',
+              'Could not open the browser. Open this address yourself: {url}',
+              args: <String, Object?>{'url': url},
+            );
           }
         } on Object catch (error) {
           debugPrint('Opening the OAuth sign-in page failed: $error');
-          problem = 'Could not open the browser: $error';
+          if (!mounted) return;
+          problem = context.tr(
+            'settings.tools.oauth.openFailed',
+            'Could not open the browser: {error}',
+            args: <String, Object?>{'error': error},
+          );
         }
       }
     } else if (!result.isConnected) {
-      problem = 'The engine did not return a sign-in address.';
+      problem = context.tr(
+        'settings.tools.oauth.noAddress',
+        'The engine did not return a sign-in address.',
+      );
     }
     if (!mounted) return;
     setState(() {
@@ -1826,19 +2785,25 @@ final class _ToolEditorState extends State<_ToolEditor> {
     final bool? confirmed = await showAppDialog<bool>(
       context: context,
       builder: (BuildContext context) => AppDialog(
-        title: 'Disconnect',
+        title: context.tr('settings.tools.oauth.disconnect', 'Disconnect'),
         content: Text(
-          'Forget the saved sign-in for ${_toolTitle(existing)}? '
-          'You will need to sign in again to use it.',
+          context.tr(
+            'settings.tools.oauth.disconnectConfirm',
+            'Forget the saved sign-in for {name}? You will need to sign in '
+                'again to use it.',
+            args: <String, Object?>{'name': _toolTitle(existing)},
+          ),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(context.tr('settings.tools.cancel', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Disconnect'),
+            child: Text(
+              context.tr('settings.tools.oauth.disconnect', 'Disconnect'),
+            ),
           ),
         ],
       ),
@@ -1871,33 +2836,53 @@ final class _ToolEditorState extends State<_ToolEditor> {
     final bool busy = _isSubmitting || _isConnecting;
     return <Widget>[
       AppTextField(
-        label: 'Client ID (optional)',
+        label: context.tr(
+          'settings.tools.oauth.clientId',
+          'Client ID (optional)',
+        ),
         controller: _oauthClientId,
         enabled: !_isSubmitting,
-        hintText: 'Leave blank to register automatically',
+        hintText: context.tr(
+          'settings.tools.oauth.clientIdHint',
+          'Leave blank to register automatically',
+        ),
       ),
       AppTextField(
-        label: 'Client secret (optional)',
+        label: context.tr(
+          'settings.tools.oauth.clientSecret',
+          'Client secret (optional)',
+        ),
         controller: _oauthClientSecret,
         enabled: !_isSubmitting,
         obscureText: true,
         enableSuggestions: false,
         autocorrect: false,
-        helperText: 'Stored encrypted. Leave blank to keep the saved secret.',
+        helperText: context.tr(
+          'settings.tools.oauth.clientSecretHelp',
+          'Stored encrypted. Leave blank to keep the saved secret.',
+        ),
       ),
       AppTextField(
-        label: 'Scopes (optional)',
+        label: context.tr('settings.tools.oauth.scopes', 'Scopes (optional)'),
         controller: _oauthScopes,
         enabled: !_isSubmitting,
-        hintText: 'Space separated',
+        hintText: context.tr(
+          'settings.tools.oauth.scopesHint',
+          'Space separated',
+        ),
       ),
       if (canConnect) ...<Widget>[
-        const AppFieldLabel('Sign-in'),
+        AppFieldLabel(context.tr('settings.tools.oauth.signIn', 'Sign-in')),
         Row(
           children: <Widget>[
             Expanded(
               child: Text(
-                connected ? 'Connected' : 'Not connected',
+                connected
+                    ? context.tr('settings.tools.connected', 'Connected')
+                    : context.tr(
+                        'settings.tools.notConnected',
+                        'Not connected',
+                      ),
                 key: const ValueKey<String>('oauth-status'),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -1908,21 +2893,38 @@ final class _ToolEditorState extends State<_ToolEditor> {
                 if (connected)
                   TextButton(
                     onPressed: busy ? null : _disconnect,
-                    child: const Text('Disconnect'),
+                    child: Text(
+                      context.tr('settings.tools.oauth.disconnect', 'Disconnect'),
+                    ),
                   ),
                 FilledButton(
                   onPressed: busy ? null : _connect,
-                  child: Text(_isConnecting ? 'Connecting…' : 'Connect'),
+                  child: Text(
+                    _isConnecting
+                        ? context.tr(
+                            'settings.tools.oauth.connecting',
+                            'Connecting…',
+                          )
+                        : context.tr('settings.tools.oauth.connect', 'Connect'),
+                  ),
                 ),
               ],
             ),
           ],
         ),
         if (showPaste) ...<Widget>[
-          const AppFieldLabel('Paste the address or code'),
+          AppFieldLabel(
+            context.tr(
+              'settings.tools.oauth.pasteLabel',
+              'Paste the address or code',
+            ),
+          ),
           Text(
-            'Finish signing in in your browser. If you land on a page that '
-            'cannot be reached, copy its address and paste it here.',
+            context.tr(
+              'settings.tools.oauth.pasteHelp',
+              'Finish signing in in your browser. If you land on a page that '
+                  'cannot be reached, copy its address and paste it here.',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -1930,7 +2932,10 @@ final class _ToolEditorState extends State<_ToolEditor> {
             controller: _oauthPaste,
             enabled: !busy,
             onSubmitted: (_) => unawaited(_submitPaste()),
-            hintText: 'Paste the address or code',
+            hintText: context.tr(
+              'settings.tools.oauth.pasteLabel',
+              'Paste the address or code',
+            ),
           ),
           const SizedBox(height: 8),
           Align(
@@ -1939,7 +2944,7 @@ final class _ToolEditorState extends State<_ToolEditor> {
               onPressed: busy || _oauthPaste.text.trim().isEmpty
                   ? null
                   : _submitPaste,
-              child: const Text('Submit'),
+              child: Text(context.tr('settings.tools.oauth.submit', 'Submit')),
             ),
           ),
         ],
@@ -1960,34 +2965,52 @@ final class _ToolEditorState extends State<_ToolEditor> {
 
   List<Widget> _commandFields({required bool withEnvironment}) => <Widget>[
     AppTextField(
-      label: 'Command',
+      label: context.tr('settings.tools.command', 'Command'),
       controller: _command,
       enabled: !_isSubmitting,
-      hintText: 'Executable, e.g. npx',
+      hintText: context.tr(
+        'settings.tools.commandHint',
+        'Executable, e.g. npx',
+      ),
     ),
     AppTextField(
-      label: 'Arguments (one per line)',
+      label: context.tr(
+        'settings.tools.arguments',
+        'Arguments (one per line)',
+      ),
       controller: _args,
       enabled: !_isSubmitting,
       minLines: 2,
       maxLines: 6,
-      hintText: 'One argument per line',
+      hintText: context.tr(
+        'settings.tools.argumentsHint',
+        'One argument per line',
+      ),
     ),
     AppTextField(
-      label: 'Working directory (optional)',
+      label: context.tr(
+        'settings.tools.cwd',
+        'Working directory (optional)',
+      ),
       controller: _cwd,
       enabled: !_isSubmitting,
-      hintText: 'Defaults to the engine',
+      hintText: context.tr('settings.tools.cwdHint', 'Defaults to the engine'),
     ),
     if (withEnvironment) ...<Widget>[
       AppTextField(
-        label: 'Environment (optional)',
+        label: context.tr('settings.tools.env', 'Environment (optional)'),
         controller: _env,
         enabled: !_isSubmitting,
         minLines: 2,
         maxLines: 6,
-        hintText: 'KEY=value, one per line',
-        helperText: 'Not encrypted - do not put secrets here.',
+        hintText: context.tr(
+          'settings.tools.envHint',
+          'KEY=value, one per line',
+        ),
+        helperText: context.tr(
+          'settings.tools.envHelp',
+          'Not encrypted - do not put secrets here.',
+        ),
       ),
     ],
   ];
@@ -1995,10 +3018,19 @@ final class _ToolEditorState extends State<_ToolEditor> {
   Widget _testResult(ToolTestResult result) {
     final TextTheme textTheme = Theme.of(context).textTheme;
     if (result.needsAuth) {
-      return const AppFormError(error: 'Sign-in required');
+      return AppFormError(
+        error: context.tr('settings.tools.test.signInRequired', 'Sign-in required'),
+      );
     }
     if (!result.ok) {
-      return AppFormError(error: result.error ?? 'The connection test failed.');
+      return AppFormError(
+        error:
+            result.error ??
+            context.tr(
+              'settings.tools.test.failed',
+              'The connection test failed.',
+            ),
+      );
     }
     final int count = result.tools.length;
     return Padding(
@@ -2007,7 +3039,17 @@ final class _ToolEditorState extends State<_ToolEditor> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Text(
-            'Connected - $count ${count == 1 ? 'tool' : 'tools'}',
+            count == 1
+                ? context.tr(
+                    'settings.tools.test.connectedOne',
+                    'Connected - {count} tool',
+                    args: <String, Object?>{'count': count},
+                  )
+                : context.tr(
+                    'settings.tools.test.connectedOther',
+                    'Connected - {count} tools',
+                    args: <String, Object?>{'count': count},
+                  ),
             style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
           ),
           for (final ToolTestTool tool in result.tools)
@@ -2050,17 +3092,21 @@ final class _ToolEditorState extends State<_ToolEditor> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         AppTextField(
-          label: 'Alias',
+          label: context.tr('settings.tools.alias', 'Alias'),
           controller: _alias,
           enabled: !_isSubmitting,
-          hintText: 'Tool name',
+          hintText: context.tr('settings.tools.aliasHint', 'Tool name'),
         ),
         AppDropdown(
-          label: 'Tool Type',
+          label: context.tr('settings.tools.toolType', 'Tool Type'),
           value: _toolTypeLabel(_toolType),
           options: <String>[
             for (final String type in _toolTypes) _toolTypeLabel(type),
           ],
+          optionLabels: <String, String>{
+            for (final String type in _toolTypes)
+              _toolTypeLabel(type): _toolTypeText(context, type),
+          },
           enabled: !_isSubmitting,
           onChanged: (String value) => setState(
             () => _toolType = _toolTypes.firstWhere(
@@ -2071,9 +3117,19 @@ final class _ToolEditorState extends State<_ToolEditor> {
         ),
         if (_toolType == 'mcp')
           AppDropdown(
-            label: 'Connection',
+            label: context.tr('settings.tools.connection', 'Connection'),
             value: _isHttp ? _httpConnectionLabel : _stdioConnectionLabel,
             options: _connectionLabels,
+            optionLabels: <String, String>{
+              _stdioConnectionLabel: context.tr(
+                'settings.tools.connection.stdio',
+                'Command (stdio)',
+              ),
+              _httpConnectionLabel: context.tr(
+                'settings.tools.connection.http',
+                'HTTP URL',
+              ),
+            },
             enabled: !_isSubmitting,
             onChanged: (String value) =>
                 setState(() => _isHttp = value == _httpConnectionLabel),
@@ -2081,11 +3137,24 @@ final class _ToolEditorState extends State<_ToolEditor> {
         if (_hasCommand) ..._commandFields(withEnvironment: _hasEnv),
         if (_isAcp)
           AppDropdown(
-            label: 'Agent permissions',
+            label: context.tr(
+              'settings.tools.agentPermissions',
+              'Agent permissions',
+            ),
             value: _acpPermissions == 'allow_all'
                 ? _acpAllowAllLabel
                 : _acpReadOnlyLabel,
             options: const <String>[_acpReadOnlyLabel, _acpAllowAllLabel],
+            optionLabels: <String, String>{
+              _acpReadOnlyLabel: context.tr(
+                'settings.tools.permissions.readOnly',
+                'Read only',
+              ),
+              _acpAllowAllLabel: context.tr(
+                'settings.tools.permissions.allowAll',
+                'Allow all actions',
+              ),
+            },
             enabled: !_isSubmitting,
             onChanged: (String value) => setState(
               () => _acpPermissions = value == _acpAllowAllLabel
@@ -2095,7 +3164,7 @@ final class _ToolEditorState extends State<_ToolEditor> {
           ),
         if (_isScript) ...<Widget>[
           AppDropdown(
-            label: 'Language',
+            label: context.tr('settings.tools.language', 'Language'),
             value: _scriptLanguage,
             options: _scriptLanguages,
             enabled: !_isSubmitting,
@@ -2103,27 +3172,35 @@ final class _ToolEditorState extends State<_ToolEditor> {
                 setState(() => _scriptLanguage = value),
           ),
           AppTextField(
-            label: 'Script Path',
+            label: context.tr('settings.tools.scriptPath', 'Script Path'),
             controller: _scriptPath,
             enabled: !_isSubmitting,
-            hintText: 'Path to the script',
+            hintText: context.tr(
+              'settings.tools.scriptPathHint',
+              'Path to the script',
+            ),
           ),
         ],
         if (_isEndpoint) ...<Widget>[
           AppTextField(
-            label: 'Endpoint URL',
+            label: context.tr('settings.tools.endpointUrl', 'Endpoint URL'),
             controller: _endpointUrl,
             enabled: !_isSubmitting,
             hintText: 'https://',
           ),
           AppDropdown(
-            label: 'Authentication',
+            label: context.tr('settings.tools.authentication', 'Authentication'),
             value: _toolType == 'mcp' || _authType != 'oauth'
                 ? _authenticationLabel
                 : 'None',
             options: _toolType == 'mcp'
                 ? _mcpAuthenticationTypes
                 : _authenticationTypes,
+            optionLabels: <String, String>{
+              'None': context.tr('settings.tools.auth.none', 'None'),
+              'API key': context.tr('settings.tools.auth.apiKey', 'API key'),
+              'OAuth': 'OAuth',
+            },
             enabled: !_isSubmitting,
             onChanged: (String value) => setState(
               () => _authType = switch (value) {
@@ -2136,29 +3213,47 @@ final class _ToolEditorState extends State<_ToolEditor> {
           if (_isOAuth) ..._oauthFields(existing),
           if (_authType == 'api_key') ...<Widget>[
             AppTextField(
-              label: 'API key header (JSON)',
+              label: context.tr(
+                'settings.tools.apiKeyHeader',
+                'API key header (JSON)',
+              ),
               controller: _authConfig,
               enabled: !_isSubmitting,
               minLines: 2,
               maxLines: 4,
               hintText: '{"x-api-key":"your-api-key"}',
               helperText: existing?.hasAuthConfig ?? false
-                  ? 'Leave blank to keep the saved credentials.'
-                  : 'Stored encrypted by the engine.',
+                  ? context.tr(
+                      'settings.tools.credentialsKeep',
+                      'Leave blank to keep the saved credentials.',
+                    )
+                  : context.tr(
+                      'settings.tools.credentialsStored',
+                      'Stored encrypted by the engine.',
+                    ),
             ),
           ],
         ],
         AppTextField(
-          label: 'Description',
+          label: context.tr('settings.tools.description', 'Description'),
           controller: _description,
           enabled: !_isSubmitting,
           minLines: 2,
           maxLines: 4,
           hintText: _isCli
-              ? 'Tell the model what this tool does and how to call it'
+              ? context.tr(
+                  'settings.tools.descriptionCli',
+                  'Tell the model what this tool does and how to call it',
+                )
               : _isAcp
-              ? 'Tell the model what this agent is good at'
-              : 'Optional description',
+              ? context.tr(
+                  'settings.tools.descriptionAcp',
+                  'Tell the model what this agent is good at',
+                )
+              : context.tr(
+                  'settings.tools.descriptionOptional',
+                  'Optional description',
+                ),
         ),
         if (_error != null) AppFormError(error: _error!),
         const SizedBox(height: 18),
@@ -2167,20 +3262,28 @@ final class _ToolEditorState extends State<_ToolEditor> {
             if (existing != null)
               OutlinedButton(
                 onPressed: busy ? null : _test,
-                child: Text(isTesting ? 'Testing…' : 'Test'),
+                child: Text(
+                  isTesting
+                      ? context.tr('settings.tools.testing', 'Testing…')
+                      : context.tr('settings.tools.test', 'Test'),
+                ),
               ),
             if (existing != null)
               TextButton(
                 onPressed: busy ? null : _delete,
-                child: const Text('Delete'),
+                child: Text(context.tr('settings.tools.delete', 'Delete')),
               ),
             TextButton(
               onPressed: busy ? null : widget.onCancel,
-              child: const Text('Cancel'),
+              child: Text(context.tr('settings.tools.cancel', 'Cancel')),
             ),
             FilledButton(
               onPressed: busy ? null : _save,
-              child: Text(_isSubmitting ? 'Saving…' : 'Save'),
+              child: Text(
+                _isSubmitting
+                    ? context.tr('settings.tools.saving', 'Saving…')
+                    : context.tr('settings.tools.save', 'Save'),
+              ),
             ),
           ],
         ),
@@ -2233,27 +3336,30 @@ final class _PluginsSettingsPageState extends State<_PluginsSettingsPage> {
     await widget.controller.loadPlugins();
   }
 
-  static String _subtitle(PluginEntry plugin) => <String>[
+  static String _subtitle(BuildContext context, PluginEntry plugin) => <String>[
     switch (plugin.sourceType) {
-      'folder' => 'Folder',
-      'zip' => 'Zip',
-      'url' => 'URL',
+      'folder' => context.tr('settings.plugins.source.folder', 'Folder'),
+      'zip' => context.tr('settings.plugins.source.zip', 'Zip'),
+      'url' => context.tr('settings.plugins.source.url', 'URL'),
       _ => plugin.sourceType,
     },
     if ((plugin.version ?? '').trim().isNotEmpty) 'v${plugin.version!.trim()}',
     if ((plugin.description ?? '').trim().isNotEmpty) plugin.description!.trim(),
   ].join(' · ');
 
-  static String? _trailing(PluginEntry plugin) => switch ((
-    plugin.enabled,
-    plugin.valid,
-  )) {
-    (true, true) => null,
-    (false, true) => 'disabled',
-    (true, false) =>
-      (plugin.error?.trim().isNotEmpty ?? false) ? plugin.error!.trim() : 'invalid',
-    (false, false) => 'disabled · invalid',
-  };
+  static String? _trailing(BuildContext context, PluginEntry plugin) =>
+      switch ((plugin.enabled, plugin.valid)) {
+        (true, true) => null,
+        (false, true) => context.tr('settings.plugins.disabled', 'disabled'),
+        (true, false) =>
+          (plugin.error?.trim().isNotEmpty ?? false)
+              ? plugin.error!.trim()
+              : context.tr('settings.plugins.invalid', 'invalid'),
+        (false, false) => context.tr(
+          'settings.plugins.disabledInvalid',
+          'disabled · invalid',
+        ),
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -2262,15 +3368,18 @@ final class _PluginsSettingsPageState extends State<_PluginsSettingsPage> {
     );
     final bool hasOpenEditor = _isCreating || expandedExists;
     return _SettingsBody(
-      title: 'Plugins',
+      title: context.tr('settings.plugins.title', 'Plugins'),
       children: <Widget>[
         _SettingsToolbar(
           reload: _reload,
-          addLabel: 'Install plugin',
+          addLabel: context.tr('settings.plugins.install', 'Install plugin'),
           add: _startCreating,
         ),
-        const Text(
-          'Plugins add web-based panels and tools, rendered in a sandboxed web view. Install one from a folder, a zip file, or a link to a zip. A plugin is installed once and can be used in any workspace.',
+        Text(
+          context.tr(
+            'settings.plugins.intro',
+            'Plugins add web-based panels and tools, rendered in a sandboxed web view. Install one from a folder, a zip file, or a link to a zip. A plugin is installed once and can be used in any workspace.',
+          ),
         ),
         if (widget.controller.isLoadingPlugins) const LinearProgressIndicator(),
         if (!hasOpenEditor && widget.controller.pluginsError != null)
@@ -2278,14 +3387,20 @@ final class _PluginsSettingsPageState extends State<_PluginsSettingsPage> {
         if (!widget.controller.isLoadingPlugins &&
             widget.controller.plugins.isEmpty &&
             !_isCreating)
-          const AppEmptyMessage(
-            'No plugins yet. Install one from a folder, a zip, or a link.',
+          AppEmptyMessage(
+            context.tr(
+              'settings.plugins.empty',
+              'No plugins yet. Install one from a folder, a zip, or a link.',
+            ),
           ),
         if (_isCreating)
           _SettingsExpansionCard(
-            title: 'Install plugin',
-            subtitle: 'Add a plugin from a folder, zip or link',
-            trailing: 'unsaved',
+            title: context.tr('settings.plugins.install', 'Install plugin'),
+            subtitle: context.tr(
+              'settings.plugins.installSubtitle',
+              'Add a plugin from a folder, zip or link',
+            ),
+            trailing: context.tr('settings.plugins.unsaved', 'unsaved'),
             expanded: true,
             onToggle: _closeEditor,
             editor: _PluginEditor(
@@ -2301,8 +3416,8 @@ final class _PluginsSettingsPageState extends State<_PluginsSettingsPage> {
             title: plugin.name.trim().isNotEmpty
                 ? plugin.name
                 : plugin.pluginId,
-            subtitle: _subtitle(plugin),
-            trailing: _trailing(plugin),
+            subtitle: _subtitle(context, plugin),
+            trailing: _trailing(context, plugin),
             expanded: _expandedPluginUuid == plugin.uuid,
             onToggle: () => _togglePlugin(plugin.uuid),
             editor: _expandedPluginUuid == plugin.uuid
@@ -2394,8 +3509,8 @@ final class _PluginEditorState extends State<_PluginEditor> {
   }
 
   Future<void> _pickZip() async {
-    const file_selector.XTypeGroup group = file_selector.XTypeGroup(
-      label: 'Zip archive',
+    final file_selector.XTypeGroup group = file_selector.XTypeGroup(
+      label: context.tr('settings.plugins.zipArchive', 'Zip archive'),
       extensions: <String>['zip'],
     );
     final file_selector.XFile? file = await file_selector.openFile(
@@ -2417,7 +3532,10 @@ final class _PluginEditorState extends State<_PluginEditor> {
         final String path = _location.text.trim();
         // On update, an unchanged folder path means "keep the installed copy".
         if (path.isEmpty && _isNew) {
-          _error = 'Choose a plugin folder.';
+          _error = context.tr(
+            'settings.plugins.error.chooseFolder',
+            'Choose a plugin folder.',
+          );
           return null;
         }
         return PluginRequest(
@@ -2428,11 +3546,17 @@ final class _PluginEditorState extends State<_PluginEditor> {
       case _PluginSource.url:
         final String url = _location.text.trim();
         if (url.isEmpty && _isNew) {
-          _error = 'Enter an https link to a zip.';
+          _error = context.tr(
+            'settings.plugins.error.enterLink',
+            'Enter an https link to a zip.',
+          );
           return null;
         }
         if (url.isNotEmpty && !url.toLowerCase().startsWith('https://')) {
-          _error = 'The link must start with https://';
+          _error = context.tr(
+            'settings.plugins.error.linkScheme',
+            'The link must start with https://',
+          );
           return null;
         }
         return PluginRequest(
@@ -2442,7 +3566,10 @@ final class _PluginEditorState extends State<_PluginEditor> {
         );
       case _PluginSource.zip:
         if (_zipBase64 == null && _isNew) {
-          _error = 'Choose a zip file.';
+          _error = context.tr(
+            'settings.plugins.error.chooseZip',
+            'Choose a zip file.',
+          );
           return null;
         }
         return PluginRequest(
@@ -2505,9 +3632,23 @@ final class _PluginEditorState extends State<_PluginEditor> {
     children: <Widget>[
       if (!_isNew) _PluginManifestSummary(plugin: widget.existing!),
       AppDropdown(
-        label: 'Install from',
+        label: context.tr('settings.plugins.installFrom', 'Install from'),
         value: _sourceLabels[_source]!,
         options: _sourceLabels.values.toList(growable: false),
+        optionLabels: <String, String>{
+          _sourceLabels[_PluginSource.folder]!: context.tr(
+            'settings.plugins.sourceFolder',
+            'Folder',
+          ),
+          _sourceLabels[_PluginSource.zip]!: context.tr(
+            'settings.plugins.sourceZip',
+            'Zip file',
+          ),
+          _sourceLabels[_PluginSource.url]!: context.tr(
+            'settings.plugins.sourceUrl',
+            'Zip link (URL)',
+          ),
+        },
         enabled: !_isSubmitting,
         onChanged: (String value) =>
             setState(() => _source = _sourceFromLabel(value)),
@@ -2519,21 +3660,32 @@ final class _PluginEditorState extends State<_PluginEditor> {
         _PluginSource.folder => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            const AppFieldLabel('Plugin folder'),
+            AppFieldLabel(
+              context.tr('settings.plugins.folderLabel', 'Plugin folder'),
+            ),
             AppFieldRow(
               field: AppTextField(
                 controller: _location,
                 enabled: !_isSubmitting,
                 readOnly: true,
                 hintText: _isNew
-                    ? 'Choose a folder'
-                    : 'Leave to keep the current folder',
+                    ? context.tr(
+                        'settings.plugins.chooseFolderHint',
+                        'Choose a folder',
+                      )
+                    : context.tr(
+                        'settings.plugins.keepFolderHint',
+                        'Leave to keep the current folder',
+                      ),
                 prefixIcon: const Icon(FluentIcons.folder_20_regular, size: 17),
               ),
               actions: <Widget>[
                 AppIconButton(
                   outlined: true,
-                  tooltip: 'Choose folder',
+                  tooltip: context.tr(
+                    'settings.plugins.chooseFolder',
+                    'Choose folder',
+                  ),
                   icon: FluentIcons.folder_open_20_regular,
                   onPressed: _isSubmitting ? null : _pickFolder,
                 ),
@@ -2544,15 +3696,26 @@ final class _PluginEditorState extends State<_PluginEditor> {
         _PluginSource.zip => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            const AppFieldLabel('Zip file'),
+            AppFieldLabel(
+              context.tr('settings.plugins.zipLabel', 'Zip file'),
+            ),
             AppFieldRow(
               field: AppTextField(
                 key: ValueKey<String?>(_zipName),
                 initialValue:
-                    _zipName ?? (_isNew ? '' : 'Choose a zip to replace'),
+                    _zipName ??
+                    (_isNew
+                        ? ''
+                        : context.tr(
+                            'settings.plugins.zipReplace',
+                            'Choose a zip to replace',
+                          )),
                 enabled: !_isSubmitting,
                 readOnly: true,
-                hintText: 'Choose a .zip',
+                hintText: context.tr(
+                  'settings.plugins.zipHint',
+                  'Choose a .zip',
+                ),
                 prefixIcon: const Icon(
                   FluentIcons.folder_zip_20_regular,
                   size: 17,
@@ -2561,7 +3724,7 @@ final class _PluginEditorState extends State<_PluginEditor> {
               actions: <Widget>[
                 AppIconButton(
                   outlined: true,
-                  tooltip: 'Choose zip',
+                  tooltip: context.tr('settings.plugins.chooseZip', 'Choose zip'),
                   icon: FluentIcons.folder_open_20_regular,
                   onPressed: _isSubmitting ? null : _pickZip,
                 ),
@@ -2570,7 +3733,7 @@ final class _PluginEditorState extends State<_PluginEditor> {
           ],
         ),
         _PluginSource.url => AppTextField(
-          label: 'Zip link',
+          label: context.tr('settings.plugins.linkLabel', 'Zip link'),
           controller: _location,
           enabled: !_isSubmitting,
           hintText: 'https://example.com/plugin.zip',
@@ -2579,7 +3742,7 @@ final class _PluginEditorState extends State<_PluginEditor> {
       },
       const SizedBox(height: 6),
       AppSwitchTile(
-        title: 'Enabled',
+        title: context.tr('settings.plugins.enabled', 'Enabled'),
         value: _enabled,
         onChanged: _isSubmitting
             ? null
@@ -2592,18 +3755,25 @@ final class _PluginEditorState extends State<_PluginEditor> {
           if (!_isNew)
             TextButton(
               onPressed: _isSubmitting ? null : _delete,
-              child: const Text('Remove'),
+              child: Text(context.tr('settings.plugins.remove', 'Remove')),
             ),
           TextButton(
             onPressed: _isSubmitting ? null : widget.onCancel,
-            child: const Text('Cancel'),
+            child: Text(context.tr('settings.plugins.cancel', 'Cancel')),
           ),
           FilledButton(
             onPressed: _isSubmitting ? null : _save,
             child: Text(
               _isSubmitting
-                  ? (_isNew ? 'Installing…' : 'Saving…')
-                  : (_isNew ? 'Install' : 'Save'),
+                  ? (_isNew
+                        ? context.tr(
+                            'settings.plugins.installing',
+                            'Installing…',
+                          )
+                        : context.tr('settings.plugins.saving', 'Saving…'))
+                  : (_isNew
+                        ? context.tr('settings.plugins.installButton', 'Install')
+                        : context.tr('settings.plugins.save', 'Save')),
             ),
           ),
         ],
@@ -2632,12 +3802,27 @@ final class _PluginManifestSummary extends StatelessWidget {
         'network',
     ];
     final List<(String, String)> rows = <(String, String)>[
-      ('Id', plugin.pluginId),
-      if ((plugin.version ?? '').trim().isNotEmpty) ('Version', plugin.version!),
-      if (plugin.views.isNotEmpty) ('Views', plugin.views.keys.join(', ')),
-      if (capabilities.isNotEmpty) ('Capabilities', capabilities.join(', ')),
+      (context.tr('settings.plugins.manifest.id', 'Id'), plugin.pluginId),
+      if ((plugin.version ?? '').trim().isNotEmpty)
+        (
+          context.tr('settings.plugins.manifest.version', 'Version'),
+          plugin.version!,
+        ),
+      if (plugin.views.isNotEmpty)
+        (
+          context.tr('settings.plugins.manifest.views', 'Views'),
+          plugin.views.keys.join(', '),
+        ),
+      if (capabilities.isNotEmpty)
+        (
+          context.tr('settings.plugins.manifest.capabilities', 'Capabilities'),
+          capabilities.join(', '),
+        ),
       if (!plugin.valid && (plugin.error?.trim().isNotEmpty ?? false))
-        ('Problem', plugin.error!.trim()),
+        (
+          context.tr('settings.plugins.manifest.problem', 'Problem'),
+          plugin.error!.trim(),
+        ),
     ];
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -2708,28 +3893,34 @@ final class _SkillsSettingsPageState extends State<_SkillsSettingsPage> {
     await widget.controller.loadSkills();
   }
 
-  static String _subtitle(SkillEntry skill) {
+  static String _subtitle(BuildContext context, SkillEntry skill) {
     final bool isText = skill.sourceType == 'text';
     final String detail = isText
         ? (skill.instructions ?? '').trim().replaceAll(RegExp(r'\s+'), ' ')
         : (skill.source ?? '');
     return <String>[
-      isText ? 'Text' : 'Folder',
+      isText
+          ? context.tr('settings.skills.sourceText', 'Text')
+          : context.tr('settings.skills.sourceFolder', 'Folder'),
       if (detail.isNotEmpty) detail,
     ].join(' · ');
   }
 
-  static String? _trailing(SkillEntry skill) {
+  static String? _trailing(BuildContext context, SkillEntry skill) {
     final String? error = skill.valid
         ? null
         : ((skill.error?.trim().isNotEmpty ?? false)
               ? skill.error!.trim()
-              : 'invalid');
+              : context.tr('settings.skills.invalid', 'invalid'));
     return switch ((skill.enabled, error)) {
       (true, null) => null,
-      (false, null) => 'disabled',
+      (false, null) => context.tr('settings.skills.disabled', 'disabled'),
       (true, final String message) => message,
-      (false, final String message) => 'disabled · $message',
+      (false, final String message) => context.tr(
+        'settings.skills.disabledWithReason',
+        'disabled · {reason}',
+        args: <String, Object?>{'reason': message},
+      ),
     };
   }
 
@@ -2740,15 +3931,18 @@ final class _SkillsSettingsPageState extends State<_SkillsSettingsPage> {
     );
     final bool hasOpenEditor = _isCreating || expandedSkillExists;
     return _SettingsBody(
-      title: 'Skills',
+      title: context.tr('settings.skills.title', 'Skills'),
       children: <Widget>[
         _SettingsToolbar(
           reload: _reload,
-          addLabel: 'New skill',
+          addLabel: context.tr('settings.skills.new', 'New skill'),
           add: _startCreating,
         ),
-        const Text(
-          'Skills are instructions the assistant can load when relevant. The engine lists enabled skills to the model and reads the full SKILL.md on demand.',
+        Text(
+          context.tr(
+            'settings.skills.intro',
+            'Skills are instructions the assistant can load when relevant. The engine lists enabled skills to the model and reads the full SKILL.md on demand.',
+          ),
         ),
         if (widget.controller.isLoadingSkills) const LinearProgressIndicator(),
         if (!hasOpenEditor && widget.controller.skillsError != null)
@@ -2756,14 +3950,20 @@ final class _SkillsSettingsPageState extends State<_SkillsSettingsPage> {
         if (!widget.controller.isLoadingSkills &&
             widget.controller.skills.isEmpty &&
             !_isCreating)
-          const AppEmptyMessage(
-            'No skills yet. Add a folder with a SKILL.md or write instructions directly.',
+          AppEmptyMessage(
+            context.tr(
+              'settings.skills.empty',
+              'No skills yet. Add a folder with a SKILL.md or write instructions directly.',
+            ),
           ),
         if (_isCreating)
           _SettingsExpansionCard(
-            title: 'New skill',
-            subtitle: 'Add a skill folder or write instructions',
-            trailing: 'unsaved',
+            title: context.tr('settings.skills.new', 'New skill'),
+            subtitle: context.tr(
+              'settings.skills.newSubtitle',
+              'Add a skill folder or write instructions',
+            ),
+            trailing: context.tr('settings.skills.unsaved', 'unsaved'),
             expanded: true,
             onToggle: _closeEditor,
             editor: _SkillEditor(
@@ -2779,8 +3979,8 @@ final class _SkillsSettingsPageState extends State<_SkillsSettingsPage> {
             title: skill.alias?.trim().isNotEmpty ?? false
                 ? skill.alias!
                 : skill.name,
-            subtitle: _subtitle(skill),
-            trailing: _trailing(skill),
+            subtitle: _subtitle(context, skill),
+            trailing: _trailing(context, skill),
             expanded: _expandedSkillUuid == skill.uuid,
             onToggle: () => _toggleSkill(skill.uuid),
             editor: _expandedSkillUuid == skill.uuid
@@ -2857,12 +4057,20 @@ final class _SkillEditorState extends State<_SkillEditor> {
 
   Future<void> _save() async {
     final String? problem = _name.text.trim().isEmpty
-        ? 'Name is required.'
+        ? context.tr('settings.skills.error.name', 'Name is required.')
         : _isText
         ? (_instructions.text.trim().isEmpty
-              ? 'Instructions are required.'
+              ? context.tr(
+                  'settings.skills.error.instructions',
+                  'Instructions are required.',
+                )
               : null)
-        : (_source.text.trim().isEmpty ? 'Folder path is required.' : null);
+        : (_source.text.trim().isEmpty
+              ? context.tr(
+                  'settings.skills.error.folder',
+                  'Folder path is required.',
+                )
+              : null);
     if (problem != null) {
       setState(() => _error = problem);
       return;
@@ -2918,55 +4126,77 @@ final class _SkillEditorState extends State<_SkillEditor> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
       AppTextField(
-        label: 'Name',
+        label: context.tr('settings.skills.name', 'Name'),
         controller: _name,
         enabled: !_isSubmitting,
-        hintText: 'Letters, digits, . _ - (max 64)',
+        hintText: context.tr(
+          'settings.skills.nameHint',
+          'Letters, digits, . _ - (max 64)',
+        ),
       ),
       AppTextField(
-        label: 'Alias',
+        label: context.tr('settings.skills.alias', 'Alias'),
         controller: _alias,
         enabled: !_isSubmitting,
-        hintText: 'Optional display name',
+        hintText: context.tr(
+          'settings.skills.aliasHint',
+          'Optional display name',
+        ),
       ),
       AppTextField(
-        label: 'Description',
+        label: context.tr('settings.skills.description', 'Description'),
         controller: _description,
         enabled: !_isSubmitting,
         minLines: 2,
         maxLines: 4,
         hintText: _isText
-            ? 'Tell the model when to use this skill'
-            : 'Filled from SKILL.md when left blank',
+            ? context.tr(
+                'settings.skills.descriptionText',
+                'Tell the model when to use this skill',
+              )
+            : context.tr(
+                'settings.skills.descriptionFolder',
+                'Filled from SKILL.md when left blank',
+              ),
       ),
       AppDropdown(
-        label: 'Source Type',
+        label: context.tr('settings.skills.sourceType', 'Source Type'),
         value: _isText ? 'Text' : 'Folder',
         options: _sourceTypeLabels,
+        optionLabels: <String, String>{
+          'Folder': context.tr('settings.skills.sourceFolder', 'Folder'),
+          'Text': context.tr('settings.skills.sourceText', 'Text'),
+        },
         enabled: !_isSubmitting,
         onChanged: (String value) => setState(() => _isText = value == 'Text'),
       ),
       if (_isText) ...<Widget>[
         AppTextField(
-          label: 'Instructions',
+          label: context.tr('settings.skills.instructions', 'Instructions'),
           controller: _instructions,
           enabled: !_isSubmitting,
           minLines: 6,
           maxLines: 14,
           maxLength: 20000,
-          hintText: 'Write the skill instructions',
+          hintText: context.tr(
+            'settings.skills.instructionsHint',
+            'Write the skill instructions',
+          ),
         ),
       ] else ...<Widget>[
         AppTextField(
-          label: 'Folder path',
+          label: context.tr('settings.skills.folderPath', 'Folder path'),
           controller: _source,
           enabled: !_isSubmitting,
-          hintText: 'Folder containing SKILL.md',
+          hintText: context.tr(
+            'settings.skills.folderPathHint',
+            'Folder containing SKILL.md',
+          ),
         ),
       ],
       const SizedBox(height: 6),
       AppSwitchTile(
-        title: 'Enabled',
+        title: context.tr('settings.skills.enabled', 'Enabled'),
         value: _enabled,
         onChanged: _isSubmitting
             ? null
@@ -2979,15 +4209,19 @@ final class _SkillEditorState extends State<_SkillEditor> {
           if (widget.existing != null)
             TextButton(
               onPressed: _isSubmitting ? null : _delete,
-              child: const Text('Delete'),
+              child: Text(context.tr('settings.skills.delete', 'Delete')),
             ),
           TextButton(
             onPressed: _isSubmitting ? null : widget.onCancel,
-            child: const Text('Cancel'),
+            child: Text(context.tr('settings.skills.cancel', 'Cancel')),
           ),
           FilledButton(
             onPressed: _isSubmitting ? null : _save,
-            child: Text(_isSubmitting ? 'Saving…' : 'Save'),
+            child: Text(
+              _isSubmitting
+                  ? context.tr('settings.skills.saving', 'Saving…')
+                  : context.tr('settings.skills.save', 'Save'),
+            ),
           ),
         ],
       ),
@@ -3018,14 +4252,14 @@ final class _AboutSettingsPage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    const Row(
+                    Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
-                        Icon(FluentIcons.info_20_regular),
-                        SizedBox(width: 6),
+                        const Icon(FluentIcons.info_20_regular),
+                        const SizedBox(width: 6),
                         Text(
-                          'About',
-                          style: TextStyle(
+                          context.tr('settings.about.title', 'About'),
+                          style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
                           ),
@@ -3049,7 +4283,10 @@ final class _AboutSettingsPage extends StatelessWidget {
                                     Theme.of(context).colorScheme.onSurface,
                                     BlendMode.srcIn,
                                   ),
-                                  semanticsLabel: 'Subconscious logo',
+                                  semanticsLabel: context.tr(
+                                    'settings.about.logo',
+                                    'Subconscious logo',
+                                  ),
                                 ),
                               ),
                             ),
@@ -3063,8 +4300,11 @@ final class _AboutSettingsPage extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 40),
-                            const Text(
-                              'Subconscious is a distributed agentic AI app that allows you to create AI agents that run everywhere on every device at the same time.',
+                            Text(
+                              context.tr(
+                                'settings.about.description',
+                                'Subconscious is a distributed agentic AI app that allows you to create AI agents that run everywhere on every device at the same time.',
+                              ),
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 20),
@@ -3072,17 +4312,27 @@ final class _AboutSettingsPage extends StatelessWidget {
                               label: 'Subconscious.chat',
                               value: 'https://subconscious.chat/',
                             ),
-                            const _CopyLink(
-                              label: 'View License',
+                            _CopyLink(
+                              label: context.tr(
+                                'settings.about.license',
+                                'View License',
+                              ),
                               value: 'https://github.com/Ancilla-Company/Subconscious/blob/main/LICENSE',
                             ),
-                            const _CopyLink(
-                              label: 'Report an Issue',
+                            _CopyLink(
+                              label: context.tr(
+                                'settings.about.reportIssue',
+                                'Report an Issue',
+                              ),
                               value: 'https://github.com/Ancilla-Company/Subconscious/issues',
                             ),
                             const SizedBox(height: 16),
-                            const Text(
-                              'Version: v0.1.0',
+                            Text(
+                              context.tr(
+                                'settings.about.version',
+                                'Version: {version}',
+                                args: <String, Object?>{'version': 'v0.1.0'},
+                              ),
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 14),
@@ -3126,7 +4376,7 @@ final class _SettingsToolbar extends StatelessWidget {
           OutlinedButton.icon(
             onPressed: reload,
             icon: const Icon(FluentIcons.arrow_clockwise_20_regular, size: 16),
-            label: const Text('Reload'),
+            label: Text(context.tr('settings.models.reload', 'Reload')),
           ),
         FilledButton.icon(
           onPressed: add,
@@ -3149,7 +4399,14 @@ final class _CopyLink extends StatelessWidget {
     onPressed: () async {
       await Clipboard.setData(ClipboardData(text: value));
       if (context.mounted) {
-        showAppSnack(context, '$label link copied');
+        showAppSnack(
+          context,
+          context.tr(
+            'settings.about.linkCopied',
+            '{label} link copied',
+            args: <String, Object?>{'label': label},
+          ),
+        );
       }
     },
     child: Text(label),
@@ -3171,7 +4428,12 @@ final class _DataDirectoryField extends StatelessWidget {
     return AppFieldRow(
       field: AppTextField(
         key: ValueKey<String?>(path),
-        initialValue: path ?? 'Unavailable on this platform',
+        initialValue:
+            path ??
+            context.tr(
+              'settings.dataFolder.unavailable',
+              'Unavailable on this platform',
+            ),
         readOnly: true,
         height: 32,
         prefixIcon: const Icon(FluentIcons.folder_20_regular, size: 17),
@@ -3179,20 +4441,29 @@ final class _DataDirectoryField extends StatelessWidget {
       actions: <Widget>[
         AppIconButton(
           outlined: true,
-          tooltip: 'Copy data folder path',
+          tooltip: context.tr(
+            'settings.dataFolder.copy',
+            'Copy data folder path',
+          ),
           icon: FluentIcons.copy_20_regular,
           onPressed: path == null
               ? null
               : () async {
                   await Clipboard.setData(ClipboardData(text: path));
                   if (context.mounted) {
-                    showAppSnack(context, 'Data folder path copied');
+                    showAppSnack(
+                      context,
+                      context.tr(
+                        'settings.dataFolder.copied',
+                        'Data folder path copied',
+                      ),
+                    );
                   }
                 },
         ),
         AppIconButton(
           outlined: true,
-          tooltip: 'Open data folder',
+          tooltip: context.tr('settings.dataFolder.open', 'Open data folder'),
           icon: FluentIcons.folder_open_20_regular,
           onPressed: path == null
               ? null
@@ -3220,7 +4491,12 @@ final class _JoiningTokenField extends StatelessWidget {
   Widget build(BuildContext context) => AppFieldRow(
     field: AppTextField(
       key: ValueKey<String?>(token),
-      initialValue: token ?? 'Unavailable while the engine is disconnected',
+      initialValue:
+          token ??
+          context.tr(
+            'settings.lan.tokenUnavailable',
+            'Unavailable while the engine is disconnected',
+          ),
       readOnly: true,
       height: 32,
       prefixIcon: const Icon(FluentIcons.key_20_regular, size: 17),
@@ -3228,14 +4504,20 @@ final class _JoiningTokenField extends StatelessWidget {
     actions: <Widget>[
       AppIconButton(
         outlined: true,
-        tooltip: 'Copy joining token',
+        tooltip: context.tr('settings.lan.copyToken', 'Copy joining token'),
         icon: FluentIcons.copy_20_regular,
         onPressed: token == null
             ? null
             : () async {
                 await Clipboard.setData(ClipboardData(text: token!));
                 if (context.mounted) {
-                  showAppSnack(context, 'Joining token copied');
+                  showAppSnack(
+                    context,
+                    context.tr(
+                      'settings.lan.tokenCopied',
+                      'Joining token copied',
+                    ),
+                  );
                 }
               },
       ),

@@ -2,9 +2,11 @@
 
 Two halves live here:
 
-* ``RemoteToolService`` is the *owner* side: a node that exports some of its
-  built-in tools. Every tool is ``off`` unless the owner sets it to ``ask`` (a
-  human on the owning node decides per call) or ``allow``. Calls run with an
+* ``RemoteToolService`` is the *owner* side: a node that exports its built-in
+  tools to trusted peers. A tool the owner has not configured asks first (a
+  human on the owning node decides per call), except read-only platform tools
+  and the desktop tools that ride on an approved control session, which run.
+  The owner can set any tool to ``off``, ``ask`` or ``allow``. Calls run with an
   explicit ``ToolContext`` built by the owner, never with the caller's state.
 * ``RemoteToolset`` is the *executor* side: it turns the tools a peer advertises
   into pydantic-ai tools named ``<alias>.<tool>`` for a turn that opted in through
@@ -37,8 +39,12 @@ from pydantic_ai import Tool
 from pydantic_core import to_jsonable_python
 from sqlalchemy import select
 
-from subconscious_engine.approval import ApprovalConfig, classify_operation
+from subconscious_engine.approval import ApprovalConfig, classify_operation, is_platform_read_tool
 from subconscious_engine.config import RemoteToolsConfig, remote_tools_from_mapping
+from subconscious_engine.desktop.tools import FORCED_APPROVAL, SESSION_GATED
+from subconscious_engine.media.tool_media import (
+    MediaPart, MediaPolicy, attach_media, shape_text_result, split_media,
+)
 from subconscious_engine.storage.models import RemoteToolAudit, Workspace
 from subconscious_engine.tools.filesystem_tools import (
     OutsideRootsError,
@@ -58,10 +64,24 @@ _LOGGER = logging.getLogger("uvicorn.error")
 # so a dot is not an option.
 NAME_SEPARATOR = "__"
 MODE_OFF, MODE_ASK, MODE_ALLOW = "off", "ask", "allow"
+# Screenshots and other media a peer returns are chunked over the control channel, which
+# reassembles at most 8 MiB of JSON; base64 inflates by a third.
+MAX_REMOTE_MEDIA_BYTES = 4 * 1024 * 1024
+
+
+def default_mode(name: str) -> str:
+    """What a tool the owner has not configured does: it is shared, following the usual rules.
+
+    Read-only platform tools run; everything else asks the owner first. The desktop tools
+    that need a control session run, because the session the owner approves is the consent.
+    """
+    if name in SESSION_GATED or is_platform_read_tool(name):
+        return MODE_ALLOW
+    return MODE_ASK
 # Tools whose behaviour depends on the caller's turn (files tagged in the chat, attachments)
 # cannot run with an explicit context, so they are never exportable.
 NON_EXPORTABLE = frozenset(
-    {"list_context_files", "read_context_file", "read_attachment", "replace_active_file"}
+    {"list_context_files", "read_context_file", "read_attachment"}
 )
 # Built-in tool groups that work on a workspace and so need an explicit, existing one.
 WORKSPACE_SLUGS = frozenset({"todo", "memory", "notes", "contacts", "knowledge"})
@@ -138,7 +158,7 @@ class _PendingApproval:
 
 
 class RemoteToolService:
-    """Exports this node's tools to trusted hive peers, per tool and default off."""
+    """Exports this node's tools to trusted hive peers, per tool, following the owner's rules."""
 
     def __init__(
         self, app: Any, config: RemoteToolsConfig | None = None, store_path: Path | None = None
@@ -183,7 +203,7 @@ class RemoteToolService:
             return MODE_OFF
         if spec.slug == FILESYSTEM_SLUG and not self.config.filesystem_roots:
             return MODE_OFF  # never exportable without folders to confine it to
-        return self.config.modes().get(name, MODE_OFF)
+        return self.config.modes().get(name, default_mode(name))
 
     def snapshot(self) -> dict[str, Any]:
         catalog = self.catalog()
@@ -228,9 +248,13 @@ class RemoteToolService:
         os.replace(temporary, path)
 
     # --- advertised tools -------------------------------------------------------------------
-    def _context(self, workspace_uuid: str = "") -> ToolContext:
+    def _context(self, workspace_uuid: str = "", principal: str = "", label: str = "",
+                 media: MediaPolicy | None = None) -> ToolContext:
         state = self.app.state
-        return ToolContext(state.rag_service, state.database, workspace_uuid)
+        # A peer carries no agent/thread scope of its own, but ``WorkspaceRagService`` applies
+        # the workspace's ``rag_scopes`` to every call, so a remote caller cannot exceed it.
+        return ToolContext(state.rag_service, state.database, workspace_uuid,
+                           principal=principal, principal_label=label, media=media or MediaPolicy())
 
     def describe(self) -> list[dict[str, Any]]:
         """What ``tool.list`` returns: only tools whose mode is not ``off``."""
@@ -281,6 +305,9 @@ class RemoteToolService:
             workspace_uuid if isinstance(workspace_uuid, str) and len(workspace_uuid) <= MAX_ID_LENGTH else None
         )
         key = (link.node_id, call_id)
+        wanted = data.get("media")
+        media = MediaPolicy(vision=wanted.get("vision") is True, video=wanted.get("video") is True) \
+            if isinstance(wanted, dict) else MediaPolicy()
 
         async def finish(outcome: str, payload: Any) -> None:
             ok = outcome == "ok"
@@ -304,7 +331,7 @@ class RemoteToolService:
             return
         self._active += 1
         runner: asyncio.Future[tuple[str, Any]] = spawn_logged(
-            self._run(link, name, args, task_id, workspace_uuid)
+            self._run(link, name, args, task_id, workspace_uuid, media)
         )
         self._calls[key] = runner
         try:
@@ -321,7 +348,8 @@ class RemoteToolService:
             await finish(outcome, payload)
 
     async def _run(
-        self, link: Any, name: str, args: dict[str, Any], task_id: str | None, workspace_uuid: str | None
+        self, link: Any, name: str, args: dict[str, Any], task_id: str | None, workspace_uuid: str | None,
+        media: MediaPolicy | None = None,
     ) -> tuple[str, Any]:
         """Policy, validation, approval and execution. Returns ``(outcome, result_or_error)``."""
         try:
@@ -335,7 +363,15 @@ class RemoteToolService:
                 if not workspace_uuid or not await self._workspace_exists(workspace_uuid):
                     return "error", "That workspace does not exist on this node."
                 context_workspace = workspace_uuid
-            tool = Tool(spec.factory(self._context(context_workspace)), name=name, description=spec.description)
+            peer_name = ""
+            node_context = getattr(getattr(self.app.state, "task_manager", None), "context", None)
+            if node_context is not None:
+                peer_name = node_context.node_name(link.node_id) or ""
+            # A desktop control session is bound to this peer, so no one else can use it.
+            tool = Tool(
+                spec.factory(self._context(context_workspace, f"peer:{link.node_id}",
+                                           peer_name or "another node", media)),
+                name=name, description=spec.description)
             try:
                 validated = tool.function_schema.validator.validate_python(args)
             except ValidationError as error:  # never echo the supplied values
@@ -368,10 +404,22 @@ class RemoteToolService:
                 _LOG.exception("hive.remote_tools.RemoteToolService._run: handled Exception; continuing with fallback")
                 return "error", _clip(str(error) or error.__class__.__name__)
             result = to_jsonable_python(value, fallback=str)
+            # Images the tool returns travel next to the JSON and have their own, larger limit.
+            result, parts, problems = split_media(result)
             encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             if len(encoded.encode("utf-8")) > self.config.max_result_bytes:
                 return "too_large", f"The result is larger than the {self.config.max_result_bytes} byte limit."
-            return "ok", result
+            kept: list[MediaPart] = []
+            total = 0
+            for part in parts:
+                if total + len(part.data) <= MAX_REMOTE_MEDIA_BYTES:
+                    kept.append(part)
+                    total += len(part.data)
+                else:
+                    problems.append("a media part was dropped: too large to send between nodes")
+            if problems and isinstance(result, dict):
+                result = {**result, "media_notes": problems}
+            return "ok", attach_media(result, kept)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -441,6 +489,9 @@ class RemoteToolService:
         for pending in list(self._approvals.values()):
             if pending.peer_node_id == node_id and not pending.future.done():
                 pending.future.set_result(False)
+        desktop = getattr(getattr(self.app, "state", None), "desktop", None)
+        if desktop is not None:  # a peer that drops cannot keep control of this screen
+            desktop.sessions.end_for(f"peer:{node_id}", "the other node disconnected")
 
 
 # --- executor side ----------------------------------------------------------------------------
@@ -568,7 +619,8 @@ class RemoteToolset:
 
     # --- building tools --------------------------------------------------------------------------
     async def tools_for_turn(
-        self, raw_config: str | None, *, task_id: str, workspace_uuid: str, approval: ApprovalConfig
+        self, raw_config: str | None, *, task_id: str, workspace_uuid: str, approval: ApprovalConfig,
+        media: MediaPolicy | None = None,
     ) -> list[Tool[Any]]:
         nodes = remote_nodes_from_config(raw_config)
         context = self._context
@@ -588,7 +640,8 @@ class RemoteToolset:
             for node_id, tools in present:
                 for advertised in tools:
                     proxies.append(
-                        self._proxy(aliases[node_id], node_id, advertised, task_id, workspace_uuid, approval)
+                        self._proxy(aliases[node_id], node_id, advertised, task_id, workspace_uuid, approval,
+                                    media or MediaPolicy())
                     )
             return proxies
         except Exception:
@@ -597,12 +650,15 @@ class RemoteToolset:
 
     def _proxy(
         self, alias: str, node_id: str, advertised: dict[str, Any], task_id: str, workspace_uuid: str,
-        approval: ApprovalConfig,
+        approval: ApprovalConfig, media: MediaPolicy | None = None,
     ) -> Tool[Any]:
         tool_name = advertised["name"]
+        policy = media or MediaPolicy()
 
-        async def call(**arguments: Any) -> str:
-            return await self.invoke(node_id, alias, tool_name, arguments, task_id, workspace_uuid)
+        async def call(**arguments: Any) -> Any:
+            text, parts, problems = await self._invoke(
+                node_id, alias, tool_name, arguments, task_id, workspace_uuid, policy)
+            return shape_text_result(text, parts, policy, problems)
 
         # Providers cap function names at 64 characters; shorten the alias, never the tool.
         prefix = alias[: max(4, MAX_FUNCTION_NAME - len(NAME_SEPARATOR) - len(tool_name))]
@@ -654,17 +710,31 @@ class RemoteToolset:
         workspace_uuid: str,
     ) -> str:
         """Run one remote call. Problems come back as text for the model, never as exceptions."""
+        text, _parts, _problems = await self._invoke(node_id, alias, tool, arguments, task_id, workspace_uuid)
+        return text
+
+    async def _invoke(
+        self, node_id: str, alias: str, tool: str, arguments: dict[str, Any], task_id: str,
+        workspace_uuid: str, media: MediaPolicy | None = None,
+    ) -> tuple[str, list[MediaPart], list[str]]:
+        """Like :meth:`invoke`, plus any media the peer returned."""
         started = time.monotonic()
         link = self._context.link(node_id) if self._context is not None else None
         outcome, text = "offline", f"[remote tool error from {alias}: that node is offline]"
+        parts: list[MediaPart] = []
+        problems: list[str] = []
         call_id = uuid4().hex
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         try:
             if link is not None:
                 self._calls[call_id] = (node_id, future)
+                policy = media or MediaPolicy()
                 await link.send("control", Envelope("tool.call", {
                     "call_id": call_id, "task_id": task_id, "tool": tool, "args": arguments,
-                    "workspace_uuid": workspace_uuid}))
+                    "workspace_uuid": workspace_uuid,
+                    # What the requesting model can take in, so the owner only captures images
+                    # that will be used.
+                    "media": {"vision": policy.vision, "video": policy.video}}))
                 try:
                     reply = await asyncio.wait_for(future, self._wait_seconds())
                 except asyncio.TimeoutError:
@@ -672,6 +742,9 @@ class RemoteToolset:
                     await _send(link, "tool.cancel", {"call_id": call_id})
                     outcome, text = "timeout", f"[remote tool error from {alias}: the call timed out]"
                 else:
+                    if reply.get("ok") is True:
+                        rest, parts, problems = split_media(reply.get("result"))
+                        reply = {**reply, "result": rest}
                     outcome, text = self._format(alias, reply)
         except asyncio.CancelledError:
             outcome = "cancelled"
@@ -686,7 +759,7 @@ class RemoteToolset:
             await record_audit(
                 self.app.state.database, direction="out", peer_node_id=node_id, task_id=task_id,
                 tool=tool, arguments_hash=args_sha256(arguments), outcome=outcome, started=started)
-        return text
+        return text, parts, problems
 
     @staticmethod
     def _format(alias: str, reply: dict[str, Any]) -> tuple[str, str]:

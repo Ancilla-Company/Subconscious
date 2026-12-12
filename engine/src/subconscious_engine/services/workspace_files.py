@@ -16,7 +16,6 @@ from pathlib import Path
 import shutil
 import stat
 import sys
-import tempfile
 import threading
 import time
 import zipfile
@@ -402,13 +401,13 @@ class WorkspaceFileService:
         encoded: bytes,
         expected_version: str | None = None,
     ) -> WorkspaceFileContentDto:
-        """Replace a file atomically, optionally guarded by a content version.
+        """Rewrite a file's contents in place, optionally guarded by a content version.
 
-        The new bytes are staged in a sibling file, flushed to disk and renamed
-        over the target, so a crash or a failed write leaves the previous
-        contents intact instead of a truncated file. A byte-order mark on the
-        existing file is kept, because it is a property of the file rather than
-        of the text the user edits.
+        The existing file is opened and overwritten, never swapped for a new
+        file, so its identity and metadata (inode, ACLs, owner, creation time,
+        hard links, alternate data streams) are preserved. A byte-order mark on
+        the existing file is kept, because it is a property of the file rather
+        than of the text the user edits.
         """
         file = self._existing_file(root, relative_path)
         if not os.access(file, os.W_OK):
@@ -423,31 +422,16 @@ class WorkspaceFileService:
                         code="version_conflict",
                         details={"currentVersion": current},
                     )
-            with file.open("rb") as existing:
-                payload = _UTF8_BOM + encoded if existing.read(3) == _UTF8_BOM else encoded
-            if len(payload) > self.MAX_BYTES:
-                raise WorkspaceFileError(400, "Content exceeds the 1 MB limit.")
-            descriptor, staged_name = tempfile.mkstemp(
-                prefix=f".{file.name}.", suffix=TEMP_SUFFIX, dir=file.parent
-            )
-            staged = Path(staged_name)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                try:
-                    shutil.copymode(file, staged)
-                except OSError:
-                    _LOG.warning("services.workspace_files.WorkspaceFileService._write_sync: handled OSError; continuing with fallback", exc_info=True)
-                    pass
-                self._replace_with_retry(staged, file)
-            finally:
-                try:
-                    staged.unlink(missing_ok=True)
-                except OSError:
-                    _LOG.warning("services.workspace_files.WorkspaceFileService._write_sync: handled OSError; continuing with fallback", exc_info=True)
-                    pass
+            stream = self._open_in_place(file)
+            with stream:
+                payload = _UTF8_BOM + encoded if stream.read(3) == _UTF8_BOM else encoded
+                if len(payload) > self.MAX_BYTES:
+                    raise WorkspaceFileError(400, "Content exceeds the 1 MB limit.")
+                stream.seek(0)
+                stream.write(payload)
+                stream.truncate()
+                stream.flush()
+                os.fsync(stream.fileno())
         return WorkspaceFileContentDto(content=content, version=content_version(payload))
 
     def _disk_version(self, file: Path) -> str | None:
@@ -461,14 +445,14 @@ class WorkspaceFileService:
         return _WRITE_LOCKS[hash(os.path.normcase(str(path))) % len(_WRITE_LOCKS)]
 
     @staticmethod
-    def _replace_with_retry(source: Path, target: Path) -> None:
-        # Windows refuses to replace a file another program holds open (search
-        # indexers, sync clients, antivirus). Those holds are normally brief.
+    def _open_in_place(target: Path):
+        # Windows refuses to open a file another program holds with a
+        # conflicting share mode (search indexers, sync clients, antivirus).
+        # Those holds are normally brief.
         delay = 0.02
         for attempt in range(6):
             try:
-                os.replace(source, target)
-                return
+                return target.open("r+b")
             except PermissionError as error:
                 if attempt == 5:
                     raise WorkspaceFileError(

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:shared_ui_kit/shared_ui_kit.dart';
+
 /// What [EngineBootstrap.ensureRunning] did.
 enum EngineStartOutcome {
   /// Nothing to do: development build, explicit endpoint or unsupported
@@ -89,8 +91,21 @@ final class EngineBootstrap {
   final String? engineLogPath;
   final Future<void> Function(Duration) _delay;
 
-  String get _details =>
-      engineLogPath == null ? '' : ' Details: $engineLogPath';
+  String get _details => engineLogPath == null
+      ? ''
+      : ' ${_details1(engineLogPath!)}';
+
+  static String _details1(String path) => trs(
+    'connection.engine.details',
+    'Details: {path}',
+    args: <String, Object?>{'path': path},
+  );
+
+  static String _expected(String path) => trs(
+    'connection.engine.expected',
+    '(expected {path})',
+    args: <String, Object?>{'path': path},
+  );
 
   Future<EngineStartOutcome>? _inFlight;
 
@@ -119,11 +134,17 @@ final class EngineBootstrap {
     final String? executable = launcher.resolveExecutable();
     if (executable == null) {
       final String? expected = launcher.expectedExecutable;
-      final String where = expected == null ? '' : ' (expected $expected)';
+      final String where = expected == null
+          ? ''
+          : ' ${_expected(expected)}';
       throw EngineStartException(
-        'The Subconscious engine could not be found next to the app$where. '
-        "Reinstall Subconscious or start 'Subconscious Engine' from the "
-        'Start menu.',
+        trs(
+          'connection.engine.notFound',
+          'The Subconscious engine could not be found next to the app{where}. '
+              "Reinstall Subconscious or start 'Subconscious Engine' from the "
+              'Start menu.',
+          args: <String, Object?>{'where': where},
+        ),
       );
     }
 
@@ -137,7 +158,11 @@ final class EngineBootstrap {
           await launcher.start(executable);
         } on Object catch (error) {
           throw EngineStartException(
-            'The Subconscious engine could not be started: $error$_details',
+            trs(
+              'connection.engine.startFailed',
+              'The Subconscious engine could not be started: {error}{details}',
+              args: <String, Object?>{'error': error, 'details': _details},
+            ),
             cause: error,
           );
         }
@@ -157,9 +182,15 @@ final class EngineBootstrap {
         if (wait < pollInterval) wait = pollInterval;
       }
       throw EngineStartException(
-        'The Subconscious engine did not start within '
-        '${startupTimeout.inSeconds} seconds. '
-        "Start 'Subconscious Engine' from the Start menu.$_details",
+        trs(
+          'connection.engine.timeout',
+          'The Subconscious engine did not start within {seconds} seconds. '
+              "Start 'Subconscious Engine' from the Start menu.{details}",
+          args: <String, Object?>{
+            'seconds': startupTimeout.inSeconds,
+            'details': _details,
+          },
+        ),
       );
     } finally {
       await lock?.release();

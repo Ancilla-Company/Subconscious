@@ -9,7 +9,8 @@ enum AppBannerTone { info, warning, error }
 
 /// An inline notice with a [message], an optional [title] and [actions]
 /// (plain `TextButton` / `OutlinedButton` children). Flat, 3px corners.
-/// Announced to screen readers as a live region.
+/// Warning and error banners are announced to screen readers as a live region;
+/// an info banner is static unless [announce] is true.
 final class AppBanner extends StatelessWidget {
   const AppBanner({
     required this.message,
@@ -19,6 +20,7 @@ final class AppBanner extends StatelessWidget {
     this.preface,
     this.content,
     this.messageMaxLines,
+    this.announce,
     super.key,
   });
 
@@ -35,6 +37,10 @@ final class AppBanner extends StatelessWidget {
 
   /// Truncates a long [message] with an ellipsis; null shows all of it.
   final int? messageMaxLines;
+
+  /// Whether a change is announced (live region). Null announces warning and
+  /// error tones only.
+  final bool? announce;
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +67,7 @@ final class AppBanner extends StatelessWidget {
       ),
     };
     return Semantics(
-      liveRegion: true,
+      liveRegion: announce ?? tone != AppBannerTone.info,
       container: true,
       child: DecoratedBox(
         decoration: BoxDecoration(

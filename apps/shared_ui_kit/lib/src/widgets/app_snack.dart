@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/app_strings.dart';
 import '../tokens/app_radii.dart';
 import '../tokens/app_spacing.dart';
 import 'app_icon_button.dart';
@@ -118,7 +119,7 @@ final class _AppSnackContent extends StatelessWidget {
           AppSpacing.controlGap,
           AppIconButton(
             icon: Icons.close,
-            tooltip: 'Close notification',
+            tooltip: context.tr('kit.closeNotification', 'Close notification'),
             size: AppIconButtonSize.small,
             iconSize: 18,
             foregroundColor: foreground,

@@ -81,3 +81,47 @@ bool isWorkspacePathAtOrUnder({
   if (normalized == target) return true;
   return targetIsDirectory && normalized.startsWith('$target/');
 }
+
+/// Where an engine path lies among a workspace's directory [roots] (absolute
+/// folder paths, in root-index order): its root and its path relative to it,
+/// or null when it is in none of them. A relative [path] is taken as relative
+/// to the first root, as the engine's file tools do. Windows paths compare
+/// without regard to case or slash direction.
+WorkspaceFileReference? workspaceReferenceForPath(
+  String path,
+  List<String> roots,
+) {
+  String clean(String value) {
+    String result = normalizeWorkspacePath(value.trim());
+    while (result.length > 1 && result.endsWith('/')) {
+      result = result.substring(0, result.length - 1);
+    }
+    return result;
+  }
+
+  final String target = clean(path);
+  if (target.isEmpty) return null;
+  final bool absolute =
+      target.startsWith('/') || RegExp(r'^[A-Za-z]:').hasMatch(target);
+  if (!absolute) {
+    if (roots.isEmpty || target.split('/').contains('..')) return null;
+    final String relative = target.startsWith('./')
+        ? target.substring(2)
+        : target;
+    return WorkspaceFileReference(rootIndex: 0, path: relative);
+  }
+  for (int index = 0; index < roots.length; index++) {
+    final String root = clean(roots[index]);
+    if (root.isEmpty) continue;
+    final bool windows = RegExp(r'^[A-Za-z]:').hasMatch(root);
+    final String a = windows ? target.toLowerCase() : target;
+    final String b = windows ? root.toLowerCase() : root;
+    if (a.length > b.length && a.startsWith('$b/')) {
+      return WorkspaceFileReference(
+        rootIndex: index,
+        path: target.substring(root.length + 1),
+      );
+    }
+  }
+  return null;
+}

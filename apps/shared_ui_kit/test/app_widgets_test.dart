@@ -4,7 +4,8 @@ import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 Widget _app(Widget child, {Brightness brightness = Brightness.light}) =>
     MaterialApp(
-      theme: ThemeData(brightness: brightness),
+      // Desktop sizes: touch platforms raise targets to 44 dp.
+      theme: ThemeData(brightness: brightness, platform: TargetPlatform.windows),
       home: Scaffold(
         body: AppFormTheme(child: Center(child: child)),
       ),
@@ -620,6 +621,7 @@ void main() {
       late BuildContext captured;
       await tester.pumpWidget(
         MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.windows),
           home: Scaffold(
             body: Builder(
               builder: (BuildContext context) {

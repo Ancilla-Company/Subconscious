@@ -166,6 +166,9 @@ class AgentDto(WireModel):
     graph_config: str | None = None
     # JSON list of skill names the agent works with; null inherits the selection.
     skills_config: str | None = None
+    # Directory allowlist for the agent's RAG/knowledge-graph access (narrows the workspace's);
+    # null means no restriction of its own.
+    rag_scopes: str | None = None
     # Null: account-wide.
     workspace_uuid: str | None = None
     enabled: bool = True
@@ -185,6 +188,7 @@ class UpsertAgentRequest(WireModel):
     approval_config: str | None = None
     graph_config: str | None = None
     skills_config: str | None = None
+    rag_scopes: str | None = None
     workspace_uuid: str | None = None
     enabled: bool | None = None
 
@@ -250,9 +254,43 @@ class UpsertToolRegistryRequest(WireModel):
 
 
 class RagSearchRequest(WireModel):
+    """Search the file tree and indexed content. ``mode`` is kept for compatibility; every
+    mode is BM25. ``root_index``/``directory``/``extensions`` only narrow what the workspace's
+    directory scope already allows; they can never widen it."""
+
     query: str = Field(min_length=1)
-    mode: str = "hybrid"
+    mode: str = "bm25"
     limit: int = Field(default=8, ge=1, le=50)
+    root_index: int | None = Field(default=None, ge=0)
+    directory: str | None = None
+    extensions: list[str] | None = Field(default=None, max_length=20)
+    include_unindexed: bool = True
+
+
+class RagGraphRequest(WireModel):
+    """Search the stored knowledge graph (file tree and its relationships)."""
+
+    query: str = Field(min_length=1)
+    root_index: int | None = Field(default=None, ge=0)
+    directory: str | None = None
+    depth: int = Field(default=2, ge=0, le=4)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class RagIndexFilesRequest(WireModel):
+    """Deep-index specific files now instead of waiting for demand to promote them."""
+
+    root_index: int = Field(ge=0)
+    paths: list[str] = Field(min_length=1, max_length=50)
+
+
+class RagInspectRequest(WireModel):
+    """Read one workspace file's text (sensitive files are never read)."""
+
+    root_index: int = Field(ge=0)
+    path: str = Field(min_length=1)
+    offset: int = Field(default=0, ge=0)
+    max_chars: int = Field(default=40_000, ge=1, le=200_000)
 
 
 class RagIndexResponse(WireModel):

@@ -69,6 +69,12 @@ abstract final class AppClient {
   static bool get showsLayoutSettings =>
       formFactor == 'desktop' || formFactor == 'web';
 
+  /// True for the installed Android app, the only client that can show a
+  /// floating button over other apps (iOS does not allow it).
+  static bool get isAndroidApp =>
+      kind == AppClientKind.native &&
+      defaultTargetPlatform == TargetPlatform.android;
+
   /// True for clients that come and go (a browser tab, an extension popup).
   static bool get isTransient => kind != AppClientKind.native;
 

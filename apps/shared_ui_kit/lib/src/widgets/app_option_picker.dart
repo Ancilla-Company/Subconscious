@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../forms/app_form_widgets.dart';
+import '../l10n/app_strings.dart';
 import '../tokens/app_spacing.dart';
 import 'app_dialog.dart';
 import 'app_list_row.dart';
@@ -61,9 +62,9 @@ final class AppOptionPicker<T> extends StatefulWidget {
     required this.options,
     required this.onSelected,
     this.selected,
-    this.searchHint = 'Search',
-    this.emptyMessage = 'Nothing to choose from.',
-    this.noMatchMessage = 'Nothing matches that search.',
+    this.searchHint,
+    this.emptyMessage,
+    this.noMatchMessage,
     this.maxHeight = 360,
     super.key,
   });
@@ -73,9 +74,10 @@ final class AppOptionPicker<T> extends StatefulWidget {
 
   /// The current value, drawn with the selected fill.
   final T? selected;
-  final String searchHint;
-  final String emptyMessage;
-  final String noMatchMessage;
+  /// Null uses the translated default text.
+  final String? searchHint;
+  final String? emptyMessage;
+  final String? noMatchMessage;
 
   /// Height of the list; it scrolls beyond this.
   final double maxHeight;
@@ -117,16 +119,25 @@ final class _AppOptionPickerState<T> extends State<AppOptionPicker<T>> {
         if (widget.options.isNotEmpty) ...<Widget>[
           AppSearchField(
             controller: _search,
-            hintText: widget.searchHint,
+            hintText: widget.searchHint ?? context.tr('kit.search', 'Search'),
             autofocus: true,
             onChanged: (String value) => setState(() => _query = value),
           ),
           const SizedBox(height: AppSpacing.row),
         ],
         if (widget.options.isEmpty)
-          AppEmptyMessage(widget.emptyMessage)
+          AppEmptyMessage(
+            widget.emptyMessage ??
+                context.tr('kit.picker.empty', 'Nothing to choose from.'),
+          )
         else if (shown.isEmpty)
-          AppEmptyMessage(widget.noMatchMessage)
+          AppEmptyMessage(
+            widget.noMatchMessage ??
+                context.tr(
+                  'kit.picker.noMatch',
+                  'Nothing matches that search.',
+                ),
+          )
         else
           // A tight height, not a shrink-wrapped list: a dialog measures its
           // content's intrinsic size, which a shrink-wrapped ListView cannot
@@ -185,9 +196,9 @@ Future<T?> showAppOptionPicker<T>({
   required String title,
   required List<AppPickerOption<T>> options,
   T? selected,
-  String searchHint = 'Search',
-  String emptyMessage = 'Nothing to choose from.',
-  String noMatchMessage = 'Nothing matches that search.',
+  String? searchHint,
+  String? emptyMessage,
+  String? noMatchMessage,
   double width = 460,
 }) => showAppDialog<T>(
   context: context,
@@ -205,7 +216,7 @@ Future<T?> showAppOptionPicker<T>({
     actions: <Widget>[
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(context.tr('kit.cancel', 'Cancel')),
       ),
     ],
   ),

@@ -65,6 +65,26 @@ final class CaptionTitleContent extends StatelessWidget {
     );
   }
 
+  /// [captionPresentation] keeps the English words (tests pin them); this
+  /// shows them in the language in use.
+  String _statusLabel(BuildContext context, String english) =>
+      switch (english) {
+        'connected' => context.tr('dashboard.caption.connected', 'connected'),
+        'connecting' => context.tr(
+          'dashboard.caption.connecting',
+          'connecting',
+        ),
+        'disconnected' => context.tr(
+          'dashboard.caption.disconnected',
+          'disconnected',
+        ),
+        'starting engine' => context.tr(
+          'dashboard.caption.startingEngine',
+          'starting engine',
+        ),
+        _ => english,
+      };
+
   Widget _content(BuildContext context, HiveRuntime hive) {
     final ThemeData theme = Theme.of(context);
     final (AppStatus, String) presentation = captionPresentation(
@@ -84,7 +104,10 @@ final class CaptionTitleContent extends StatelessWidget {
                 theme.colorScheme.onSurface,
                 BlendMode.srcIn,
               ),
-              semanticsLabel: 'Subconscious logo',
+              semanticsLabel: context.tr(
+                'dashboard.caption.logo',
+                'Subconscious logo',
+              ),
             ),
           ),
         ),
@@ -95,7 +118,10 @@ final class CaptionTitleContent extends StatelessWidget {
         const Spacer(),
         Transform.translate(
           offset: const Offset(0, 1),
-          child: AppStatusDot(status: presentation.$1, label: presentation.$2),
+          child: AppStatusDot(
+            status: presentation.$1,
+            label: _statusLabel(context, presentation.$2),
+          ),
         ),
         const SizedBox(width: 12),
       ],
@@ -135,28 +161,12 @@ final class PanelVisibilityControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final List<DashboardPanel> panels = controller.settings.panelOrder;
-    final Widget? chatOnlyButton = controller.supportsChatOnly
-        ? _PanelVisibilityButton(
-            brightness: brightness,
-            visible: controller.chatOnly,
-            visibleIcon: FluentIcons.chat_24_filled,
-            hiddenIcon: FluentIcons.chat_24_regular,
-            panelName: 'chat only',
-            tooltip: controller.chatOnly
-                ? 'Back to the full window'
-                : 'Chat only, always on top',
-            onPressed: () =>
-                unawaited(controller.setChatOnly(!controller.chatOnly)),
-          )
-        : null;
-    // In chat-only mode the other panels are hidden on purpose.
-    if (controller.chatOnly) {
-      return chatOnlyButton ?? const SizedBox.shrink();
-    }
+    // In chat-only mode the panels are hidden on purpose; the chat-only
+    // button lives in [ChatOnlyCaptionButton], next to the window buttons.
+    if (controller.chatOnly) return const SizedBox.shrink();
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        ?chatOnlyButton,
         _PanelVisibilityButton(
           brightness: brightness,
           visible: _isVisible(panels[0]),
@@ -186,6 +196,40 @@ final class PanelVisibilityControls extends StatelessWidget {
   }
 }
 
+/// Toggles the small always-on-top chat window. Sits just left of the window
+/// buttons so it stays put when the other caption buttons hide in chat-only.
+final class ChatOnlyCaptionButton extends StatelessWidget {
+  const ChatOnlyCaptionButton({
+    required this.controller,
+    required this.brightness,
+  });
+
+  final DashboardController controller;
+  final Brightness brightness;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!controller.supportsChatOnly) return const SizedBox.shrink();
+    return _PanelVisibilityButton(
+      brightness: brightness,
+      visible: controller.chatOnly,
+      visibleIcon: FluentIcons.chat_24_filled,
+      hiddenIcon: FluentIcons.chat_24_regular,
+      panelName: 'chat only',
+      tooltip: controller.chatOnly
+          ? context.tr(
+              'dashboard.caption.backToFullWindow',
+              'Back to the full window',
+            )
+          : context.tr(
+              'dashboard.caption.chatOnlyOnTop',
+              'Chat only, always on top',
+            ),
+      onPressed: () => unawaited(controller.setChatOnly(!controller.chatOnly)),
+    );
+  }
+}
+
 final class _PanelVisibilityButton extends StatelessWidget {
   const _PanelVisibilityButton({
     required this.brightness,
@@ -205,8 +249,17 @@ final class _PanelVisibilityButton extends StatelessWidget {
   final String panelName;
   final VoidCallback onPressed;
 
+  String _panelLabel(BuildContext context) => switch (panelName) {
+    'chat' => context.tr('dashboard.caption.panelChat', 'chat'),
+    'main' => context.tr('dashboard.caption.panelMain', 'main'),
+    'context' => context.tr('dashboard.caption.panelContext', 'context'),
+    'chat only' => context.tr('dashboard.caption.panelChatOnly', 'chat only'),
+    _ => panelName,
+  };
+
   @override
   Widget build(BuildContext context) {
+    final String shownName = _panelLabel(context);
     final Color foreground = brightness == Brightness.dark
         ? Colors.white
         : Colors.black;
@@ -214,11 +267,27 @@ final class _PanelVisibilityButton extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.08)
         : Colors.black.withValues(alpha: 0.06);
     return Tooltip(
-      message: tooltip ?? '${visible ? 'Hide' : 'Show'} $panelName panel',
+      message:
+          tooltip ??
+          (visible
+              ? context.tr(
+                  'caption.hidePanel',
+                  'Hide {panel} panel',
+                  args: <String, Object?>{'panel': shownName},
+                )
+              : context.tr(
+                  'caption.showPanel',
+                  'Show {panel} panel',
+                  args: <String, Object?>{'panel': shownName},
+                )),
       child: Semantics(
         button: true,
         toggled: visible,
-        label: '$panelName panel',
+        label: context.tr(
+          'caption.panel',
+          '{panel} panel',
+          args: <String, Object?>{'panel': shownName},
+        ),
         child: Material(
           color: Colors.transparent,
           child: InkWell(
@@ -258,7 +327,9 @@ final class ThreadWorkspaceCaptionPicker extends StatelessWidget {
     final Color foreground = brightness == Brightness.dark
         ? Colors.white
         : Colors.black;
-    final String label = controller.threadsWorkspace?.name ?? 'All workspaces';
+    final String label =
+        controller.threadsWorkspace?.name ??
+        context.tr('caption.allWorkspaces', 'All workspaces');
     final String activeUuid = controller.threadsWorkspace?.uuid ?? '';
     // Same hover, focus and pressed feedback as the panel toggle buttons: the
     // caption bar is not a Material, so the trigger brings its own surface and
@@ -290,7 +361,11 @@ final class ThreadWorkspaceCaptionPicker extends StatelessWidget {
       child: AppPickerButton<String>(
         icon: FluentIcons.folder_20_regular,
         label: label,
-        tooltip: 'Active Workspace: $label',
+        tooltip: context.tr(
+          'caption.activeWorkspace',
+          'Active Workspace: {name}',
+          args: <String, Object?>{'name': label},
+        ),
         foreground: foreground,
         height: kCaptionBarHeight,
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -310,7 +385,7 @@ final class ThreadWorkspaceCaptionPicker extends StatelessWidget {
         items: <AppMenuItem<String>>[
           AppMenuItem<String>(
             value: '',
-            label: 'All workspaces',
+            label: context.tr('caption.allWorkspaces', 'All workspaces'),
             icon: FluentIcons.apps_20_regular,
             selected: activeUuid.isEmpty,
           ),

@@ -72,15 +72,18 @@ final class _ContextPanelState extends State<ContextPanel> {
     final (Object?, String) errorInfo = switch (section) {
       DashboardSection.agents => (
         widget.controller.agentsError,
-        "Couldn't load agents",
+        trs('context.error.loadAgents', "Couldn't load agents"),
       ),
       DashboardSection.files => (
         widget.controller.filesError,
-        "Couldn't complete the file operation",
+        trs(
+          'context.error.fileOperation',
+          "Couldn't complete the file operation",
+        ),
       ),
       DashboardSection.workspaces => (
         widget.controller.workspacesError,
-        "Couldn't load workspaces",
+        trs('context.error.loadWorkspaces', "Couldn't load workspaces"),
       ),
       _ => (null, ''),
     };
@@ -100,8 +103,15 @@ final class _ContextPanelState extends State<ContextPanel> {
       _showPanelToast(
         context,
         isUnsupportedPreview
-            ? 'Preview is not supported for this file type.'
-            : '${errorInfo.$2}: $error',
+            ? context.tr(
+                'context.error.previewUnsupported',
+                'Preview is not supported for this file type.',
+              )
+            : context.tr(
+                'context.error.withDetail',
+                '{what}: {error}',
+                args: <String, Object?>{'what': errorInfo.$2, 'error': error},
+              ),
         isError: !isUnsupportedPreview,
         duration: isUnsupportedPreview
             ? const Duration(seconds: 3)
@@ -130,11 +140,17 @@ final class _ContextPanelState extends State<ContextPanel> {
                 controller: widget.controller,
                 onSelection: widget.onSelection,
               ),
-              DashboardSection.chat => const _PanelMessage(
-                'Open the thread list from the chat header.',
+              DashboardSection.chat => _PanelMessage(
+                context.tr(
+                  'context.panel.openThreadList',
+                  'Open the thread list from the chat header.',
+                ),
               ),
-              DashboardSection.threads => const _PanelMessage(
-                'Open Threads from the mobile navigation menu.',
+              DashboardSection.threads => _PanelMessage(
+                context.tr(
+                  'context.panel.openThreads',
+                  'Open Threads from the mobile navigation menu.',
+                ),
               ),
               DashboardSection.files => _FilesSection(
                 controller: widget.controller,
@@ -244,11 +260,11 @@ final class _AgentsSectionState extends State<_AgentsSection> {
   Widget build(BuildContext context) => Column(
     children: <Widget>[
       AppPanelHeader(
-        title: 'Agents',
+        title: context.tr('context.agents.title', 'Agents'),
         horizontalPadding: 12,
         actions: <Widget>[
           _HeaderButton(
-            tooltip: 'New agent',
+            tooltip: context.tr('context.agents.new', 'New agent'),
             icon: FluentIcons.add_20_regular,
             onPressed: _controller.isConnected
                 ? _controller.beginAgentCreation
@@ -264,7 +280,7 @@ final class _AgentsSectionState extends State<_AgentsSection> {
         child: AppFormTheme(
           child: AppSearchField(
             controller: _search,
-            hintText: 'Search agents',
+            hintText: context.tr('context.agents.search', 'Search agents'),
             onChanged: (_) => setState(() {}),
           ),
         ),
@@ -287,8 +303,11 @@ final class _AgentsSectionState extends State<_AgentsSection> {
 
   Widget _body(BuildContext context) {
     if (!_controller.isConnected && _controller.agents.isEmpty) {
-      return const _PanelMessage(
-        'Agents are available when the engine is connected.',
+      return _PanelMessage(
+        context.tr(
+          'context.agents.needsEngine',
+          'Agents are available when the engine is connected.',
+        ),
       );
     }
     if (_controller.isLoadingAgents && _controller.agents.isEmpty) {
@@ -296,13 +315,13 @@ final class _AgentsSectionState extends State<_AgentsSection> {
     }
     if (_controller.agentsError != null && _controller.agents.isEmpty) {
       return _PanelMessage(
-        "Couldn't load agents.",
+        context.tr('context.agents.loadFailed', "Couldn't load agents."),
         action: OutlinedButton(
           onPressed: () {
             _controller.loadAgents();
             widget.onSelection?.call();
           },
-          child: const Text('Retry'),
+          child: Text(context.tr('context.retry', 'Retry')),
         ),
       );
     }
@@ -310,8 +329,12 @@ final class _AgentsSectionState extends State<_AgentsSection> {
     if (matches.isEmpty) {
       return _PanelMessage(
         _search.text.trim().isEmpty
-            ? 'No agents yet.'
-            : 'No agents match “${_search.text.trim()}”.',
+            ? context.tr('context.agents.empty', 'No agents yet.')
+            : context.tr(
+                'context.agents.noMatch',
+                'No agents match “{query}”.',
+                args: <String, Object?>{'query': _search.text.trim()},
+              ),
       );
     }
     return ListView.separated(
@@ -365,7 +388,10 @@ final class _AgentRow extends StatelessWidget {
             : description,
         trailing: agent.isAccountWide
             ? Tooltip(
-                message: 'Available in every workspace',
+                message: context.tr(
+                  'context.agents.everyWorkspace',
+                  'Available in every workspace',
+                ),
                 child: Icon(
                   FluentIcons.globe_16_regular,
                   size: 16,
@@ -433,11 +459,11 @@ final class _WorkspacesSection extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: <Widget>[
       AppPanelHeader(
-        title: 'Workspaces',
+        title: context.tr('context.workspaces.title', 'Workspaces'),
         horizontalPadding: 12,
         actions: <Widget>[
           _HeaderButton(
-            tooltip: 'New workspace',
+            tooltip: context.tr('context.workspaces.new', 'New workspace'),
             icon: FluentIcons.add_20_regular,
             onPressed: controller.isConnected
                 ? controller.beginWorkspaceCreation
@@ -456,23 +482,31 @@ final class _WorkspacesSection extends StatelessWidget {
     }
     if (controller.workspacesError != null) {
       return _PanelMessage(
-        "Couldn't load workspaces.",
+        context.tr(
+          'context.workspaces.loadFailed',
+          "Couldn't load workspaces.",
+        ),
         action: OutlinedButton(
           onPressed: () {
             controller.loadWorkspaces();
             onSelection?.call();
           },
-          child: const Text('Retry'),
+          child: Text(context.tr('context.retry', 'Retry')),
         ),
       );
     }
     if (!controller.isConnected && controller.workspaces.isEmpty) {
-      return const _PanelMessage(
-        'Workspaces are available when the engine is connected.',
+      return _PanelMessage(
+        context.tr(
+          'context.workspaces.needsEngine',
+          'Workspaces are available when the engine is connected.',
+        ),
       );
     }
     if (controller.workspaces.isEmpty) {
-      return const _PanelMessage('No workspaces yet.');
+      return _PanelMessage(
+        context.tr('context.workspaces.empty', 'No workspaces yet.'),
+      );
     }
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -514,17 +548,17 @@ final class _FilesSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         AppPanelHeader(
-          title: 'Files',
+          title: context.tr('context.files.title', 'Files'),
           horizontalPadding: 12,
           actions: <Widget>[
             _HeaderButton(
-              tooltip: 'Refresh files',
+              tooltip: context.tr('context.files.refresh', 'Refresh files'),
               icon: FluentIcons.arrow_clockwise_20_regular,
               onPressed: roots.isEmpty ? null : controller.refreshFiles,
               onSelection: onSelection,
             ),
             _HeaderButton(
-              tooltip: 'Create a file',
+              tooltip: context.tr('context.files.createFile', 'Create a file'),
               icon: FluentIcons.document_add_20_regular,
               onPressed: roots.isEmpty
                   ? null
@@ -532,7 +566,10 @@ final class _FilesSection extends StatelessWidget {
               onSelection: onSelection,
             ),
             _HeaderButton(
-              tooltip: 'Create a folder',
+              tooltip: context.tr(
+                'context.files.createFolder',
+                'Create a folder',
+              ),
               icon: FluentIcons.folder_add_20_regular,
               onPressed: roots.isEmpty
                   ? null
@@ -545,10 +582,26 @@ final class _FilesSection extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
           child: Text(
             controller.activeWorkspace == null
-                ? 'Select a workspace in the chat\'s thread list to browse its added folders.'
+                ? context.tr(
+                    'context.files.selectWorkspace',
+                    "Select a workspace in the chat's thread list to browse its added folders.",
+                  )
                 : roots.isEmpty
-                ? 'This workspace has no added folders.'
-                : '${roots.length} added folder${roots.length == 1 ? '' : 's'}',
+                ? context.tr(
+                    'context.files.noFolders',
+                    'This workspace has no added folders.',
+                  )
+                : roots.length == 1
+                ? context.tr(
+                    'context.files.folderCount.one',
+                    '{n} added folder',
+                    args: <String, Object?>{'n': roots.length},
+                  )
+                : context.tr(
+                    'context.files.folderCount.other',
+                    '{n} added folders',
+                    args: <String, Object?>{'n': roots.length},
+                  ),
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
@@ -558,9 +611,19 @@ final class _FilesSection extends StatelessWidget {
           child: _FileTreeKeyboardScope(
             controller: controller,
             child: controller.activeWorkspace == null
-                ? const _PanelMessage('No workspace selected.')
+                ? _PanelMessage(
+                    context.tr(
+                      'context.files.noWorkspace',
+                      'No workspace selected.',
+                    ),
+                  )
                 : roots.isEmpty
-                ? const _PanelMessage('Add a folder in Workspace settings.')
+                ? _PanelMessage(
+                    context.tr(
+                      'context.files.addFolder',
+                      'Add a folder in Workspace settings.',
+                    ),
+                  )
                 : ListView(
                     padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
                     children: <Widget>[
@@ -775,6 +838,7 @@ final class _DirectoryNodeState extends State<_DirectoryNode> {
           label: widget.label,
           subtitle: widget.subtitle,
           tooltip: widget.subtitle,
+          expanded: _expanded,
           onSecondaryTapDown: (TapDownDetails details) => unawaited(
             _showFileTreeMenu(
               context,
@@ -820,7 +884,7 @@ final class _DirectoryNodeState extends State<_DirectoryNode> {
                           dimension: 14,
                           child: CircularProgressIndicator(strokeWidth: 1.5),
                         ),
-                        label: 'Loading…',
+                        label: context.tr('context.files.loading', 'Loading…'),
                       )
                     else if (entries != null && entries.isEmpty)
                       _FileTreeRow(
@@ -828,7 +892,10 @@ final class _DirectoryNodeState extends State<_DirectoryNode> {
                         selected: false,
                         onTap: null,
                         leading: const SizedBox(width: 16),
-                        label: 'Empty folder',
+                        label: context.tr(
+                          'context.files.emptyFolder',
+                          'Empty folder',
+                        ),
                       )
                     else if (entries != null)
                       for (final WorkspaceFileEntry entry in entries)
@@ -911,6 +978,7 @@ final class _FileTreeRow extends StatelessWidget {
     this.subtitle,
     this.tooltip,
     this.onSecondaryTapDown,
+    this.expanded,
     this.dragData,
     this.canAcceptDrop,
     this.onAcceptDrop,
@@ -926,6 +994,7 @@ final class _FileTreeRow extends StatelessWidget {
   final String? subtitle;
   final String? tooltip;
   final GestureTapDownCallback? onSecondaryTapDown;
+  final bool? expanded;
   final _WorkspaceFileTreeDragData? dragData;
   final bool Function(_WorkspaceFileTreeDragData source)? canAcceptDrop;
   final ValueChanged<_WorkspaceFileTreeDragData>? onAcceptDrop;
@@ -943,6 +1012,7 @@ final class _FileTreeRow extends StatelessWidget {
       subtitle: subtitle,
       tooltip: tooltip,
       onSecondaryTapDown: onSecondaryTapDown,
+      expanded: expanded,
       trailing: trailing,
     );
 
@@ -1023,7 +1093,14 @@ Future<void> _createWorkspaceFile(
     );
   } on Object catch (error) {
     if (context.mounted) {
-      _showFileActionMessage(context, "Couldn't create file: $error");
+      _showFileActionMessage(
+        context,
+        context.tr(
+          'context.files.createFileFailed',
+          "Couldn't create file: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     }
   }
 }
@@ -1049,7 +1126,14 @@ Future<void> _createWorkspaceFolder(
     );
   } on Object catch (error) {
     if (context.mounted) {
-      _showFileActionMessage(context, "Couldn't create folder: $error");
+      _showFileActionMessage(
+        context,
+        context.tr(
+          'context.files.createFolderFailed',
+          "Couldn't create folder: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     }
   }
 }
@@ -1117,8 +1201,14 @@ final class _CreatePathDialogState extends State<CreatePathDialog> {
     if (path == null) {
       setState(
         () => _validationError = widget.isFile
-            ? 'Enter a relative file name without . or .. segments.'
-            : 'Enter a relative folder name without . or .. segments.',
+            ? context.tr(
+                'context.create.fileNameInvalid',
+                'Enter a relative file name without . or .. segments.',
+              )
+            : context.tr(
+                'context.create.folderNameInvalid',
+                'Enter a relative folder name without . or .. segments.',
+              ),
       );
       return;
     }
@@ -1129,14 +1219,16 @@ final class _CreatePathDialogState extends State<CreatePathDialog> {
   Widget build(BuildContext context) {
     final bool isFile = widget.isFile;
     return AppDialog(
-      title: isFile ? 'New file' : 'New folder',
+      title: isFile
+          ? context.tr('context.create.newFile', 'New file')
+          : context.tr('context.create.newFolder', 'New folder'),
       width: 360,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           AppDropdown(
-            label: 'Location',
+            label: context.tr('context.create.location', 'Location'),
             value: _root.name,
             options: <String>[
               for (final WorkspaceDirectoryRoot root in widget.roots) root.name,
@@ -1153,13 +1245,21 @@ final class _CreatePathDialogState extends State<CreatePathDialog> {
           ),
           const SizedBox(height: 16),
           AppTextField(
-            label: isFile ? 'File name' : 'Folder name',
+            label: isFile
+                ? context.tr('context.create.fileName', 'File name')
+                : context.tr('context.create.folderName', 'Folder name'),
             controller: _path,
             autofocus: true,
             textInputAction: TextInputAction.done,
             hintText: isFile
-                ? 'e.g. notes.md or docs/readme.md'
-                : 'e.g. notes or src/components',
+                ? context.tr(
+                    'context.create.fileHint',
+                    'e.g. notes.md or docs/readme.md',
+                  )
+                : context.tr(
+                    'context.create.folderHint',
+                    'e.g. notes or src/components',
+                  ),
             errorText: _validationError,
             onChanged: (_) {
               if (_validationError != null) {
@@ -1173,11 +1273,15 @@ final class _CreatePathDialogState extends State<CreatePathDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.tr('context.cancel', 'Cancel')),
         ),
         FilledButton(
           onPressed: _submit,
-          child: Text(isFile ? 'Create file' : 'Create'),
+          child: Text(
+            isFile
+                ? context.tr('context.create.createFile', 'Create file')
+                : context.tr('context.create.create', 'Create'),
+          ),
         ),
       ],
     );
@@ -1234,44 +1338,49 @@ Future<void> _showFileTreeMenu(
     position: position,
     items: <AppMenuItem<_FileTreeAction>>[
       if (!isRoot)
-        const AppMenuItem<_FileTreeAction>(
+        AppMenuItem<_FileTreeAction>(
           value: _FileTreeAction.copy,
-          label: 'Copy',
+          label: context.tr('context.menu.copy', 'Copy'),
           icon: FluentIcons.copy_20_regular,
         ),
       if (!isRoot)
-        const AppMenuItem<_FileTreeAction>(
+        AppMenuItem<_FileTreeAction>(
           value: _FileTreeAction.cut,
-          label: 'Cut',
+          label: context.tr('context.menu.cut', 'Cut'),
           icon: FluentIcons.cut_20_regular,
         ),
       if (_canPasteIntoNode(controller, rootIndex, path, isDirectory))
-        const AppMenuItem<_FileTreeAction>(
+        AppMenuItem<_FileTreeAction>(
           value: _FileTreeAction.paste,
-          label: 'Paste',
+          label: context.tr('context.menu.paste', 'Paste'),
           icon: FluentIcons.clipboard_paste_20_regular,
         ),
       AppMenuItem<_FileTreeAction>(
         value: _FileTreeAction.openInExplorer,
-        label: isDirectory ? 'Open in file explorer' : 'Show in file explorer',
+        label: isDirectory
+            ? context.tr('context.menu.openInExplorer', 'Open in file explorer')
+            : context.tr(
+                'context.menu.showInExplorer',
+                'Show in file explorer',
+              ),
         icon: FluentIcons.folder_open_20_regular,
       ),
       if (!isRoot)
-        const AppMenuItem<_FileTreeAction>(
+        AppMenuItem<_FileTreeAction>(
           value: _FileTreeAction.rename,
-          label: 'Rename…',
+          label: context.tr('context.menu.rename', 'Rename…'),
           icon: FluentIcons.rename_20_regular,
         ),
-      const AppMenuItem<_FileTreeAction>(
+      AppMenuItem<_FileTreeAction>(
         value: _FileTreeAction.copyPath,
-        label: 'Copy path',
+        label: context.tr('context.menu.copyPath', 'Copy path'),
         icon: FluentIcons.copy_20_regular,
       ),
       // A workspace folder itself is removed in Workspace settings, not here.
       if (!isRoot)
-        const AppMenuItem<_FileTreeAction>(
+        AppMenuItem<_FileTreeAction>(
           value: _FileTreeAction.delete,
-          label: 'Delete…',
+          label: context.tr('context.menu.delete', 'Delete…'),
           icon: FluentIcons.delete_20_regular,
         ),
     ],
@@ -1280,11 +1389,25 @@ Future<void> _showFileTreeMenu(
   switch (action) {
     case _FileTreeAction.copy:
       if (controller.copySelectedWorkspaceNode() && context.mounted) {
-        _showFileActionInfo(context, 'Copied $name');
+        _showFileActionInfo(
+          context,
+          context.tr(
+            'context.files.copied',
+            'Copied {name}',
+            args: <String, Object?>{'name': name},
+          ),
+        );
       }
     case _FileTreeAction.cut:
       if (controller.cutSelectedWorkspaceNode() && context.mounted) {
-        _showFileActionInfo(context, 'Cut $name');
+        _showFileActionInfo(
+          context,
+          context.tr(
+            'context.files.cut',
+            'Cut {name}',
+            args: <String, Object?>{'name': name},
+          ),
+        );
       }
     case _FileTreeAction.paste:
       await _pasteWorkspaceNode(
@@ -1319,7 +1442,12 @@ Future<void> _showFileTreeMenu(
       );
       if (absolute == null) return;
       await Clipboard.setData(ClipboardData(text: absolute));
-      if (context.mounted) _showFileActionInfo(context, 'Path copied');
+      if (context.mounted) {
+        _showFileActionInfo(
+          context,
+          context.tr('context.files.pathCopied', 'Path copied'),
+        );
+      }
     case _FileTreeAction.delete:
       await _deleteWorkspaceNode(
         context,
@@ -1356,9 +1484,16 @@ Future<void> _pasteWorkspaceNode(
   final Object? failure = await controller.pasteWorkspaceNode(to: to);
   if (!context.mounted) return;
   if (failure != null) {
-    _showFileActionMessage(context, "Couldn't paste: $failure");
+    _showFileActionMessage(
+      context,
+      context.tr(
+        'context.files.pasteFailed',
+        "Couldn't paste: {error}",
+        args: <String, Object?>{'error': failure},
+      ),
+    );
   } else if (controller.copiedWorkspaceNode != null) {
-    _showFileActionInfo(context, 'Pasted');
+    _showFileActionInfo(context, context.tr('context.files.pasted', 'Pasted'));
   }
 }
 
@@ -1377,16 +1512,30 @@ Future<void> _deleteWorkspaceNode(
   );
   final String message = <String>[
     isDirectory
-        ? 'Delete the folder “$name” and everything in it?'
-        : 'Delete “$name”?',
-    if (unsaved) 'Its unsaved changes will be lost.',
-    'This cannot be undone.',
+        ? context.tr(
+            'context.delete.folderQuestion',
+            'Delete the folder “{name}” and everything in it?',
+            args: <String, Object?>{'name': name},
+          )
+        : context.tr(
+            'context.delete.fileQuestion',
+            'Delete “{name}”?',
+            args: <String, Object?>{'name': name},
+          ),
+    if (unsaved)
+      context.tr(
+        'context.delete.unsaved',
+        'Its unsaved changes will be lost.',
+      ),
+    context.tr('context.delete.irreversible', 'This cannot be undone.'),
   ].join(' ');
   final bool confirmed = await showAppConfirmDialog(
     context: context,
-    title: isDirectory ? 'Delete folder?' : 'Delete file?',
+    title: isDirectory
+        ? context.tr('context.delete.folderTitle', 'Delete folder?')
+        : context.tr('context.delete.fileTitle', 'Delete file?'),
     message: message,
-    confirmLabel: 'Delete',
+    confirmLabel: context.tr('context.delete.confirm', 'Delete'),
     destructive: true,
   );
   if (!confirmed || !context.mounted) return;
@@ -1396,7 +1545,14 @@ Future<void> _deleteWorkspaceNode(
     isDirectory: isDirectory,
   );
   if (failure != null && context.mounted) {
-    _showFileActionMessage(context, "Couldn't delete: $failure");
+    _showFileActionMessage(
+      context,
+      context.tr(
+        'context.files.deleteFailed',
+        "Couldn't delete: {error}",
+        args: <String, Object?>{'error': failure},
+      ),
+    );
   }
 }
 
@@ -1415,13 +1571,22 @@ Future<void> _openInFileExplorer(
       : _parentOfAbsolutePath(absolute);
   try {
     if (!await launchUrl(Uri.directory(folder))) {
-      throw StateError('The file explorer could not be opened.');
+      throw StateError(
+        trs(
+          'context.files.explorerFailed',
+          'The file explorer could not be opened.',
+        ),
+      );
     }
   } on Object catch (error) {
     if (context.mounted) {
       _showFileActionMessage(
         context,
-        "Couldn't open the file explorer: $error",
+        context.tr(
+          'context.files.explorerOpenFailed',
+          "Couldn't open the file explorer: {error}",
+          args: <String, Object?>{'error': error},
+        ),
       );
     }
   }
@@ -1453,7 +1618,14 @@ Future<void> _renameWorkspaceNode(
     newName: newName,
   );
   if (failure != null && context.mounted) {
-    _showFileActionMessage(context, "Couldn't rename: $failure");
+    _showFileActionMessage(
+      context,
+      context.tr(
+        'context.files.renameFailed',
+        "Couldn't rename: {error}",
+        args: <String, Object?>{'error': failure},
+      ),
+    );
   }
 }
 
@@ -1504,19 +1676,22 @@ final class _RenameDialogState extends State<RenameDialog> {
     super.dispose();
   }
 
-  static String? _validate(String value) {
+  static String? _validate(BuildContext context, String value) {
     final String trimmed = value.trim();
     if (trimmed.isEmpty ||
         trimmed == '.' ||
         trimmed == '..' ||
         RegExp(r'[\\/:*?"<>|]').hasMatch(trimmed)) {
-      return 'Enter a name without slashes or any of : * ? " < > |';
+      return context.tr(
+        'context.rename.invalid',
+        'Enter a name without slashes or any of : * ? " < > |',
+      );
     }
     return null;
   }
 
   void _submit() {
-    final String? problem = _validate(_name.text);
+    final String? problem = _validate(context, _name.text);
     if (problem != null) {
       setState(() => _validationError = problem);
       return;
@@ -1527,10 +1702,12 @@ final class _RenameDialogState extends State<RenameDialog> {
   @override
   Widget build(BuildContext context) {
     return AppDialog(
-      title: widget.isDirectory ? 'Rename folder' : 'Rename file',
+      title: widget.isDirectory
+          ? context.tr('context.rename.folderTitle', 'Rename folder')
+          : context.tr('context.rename.fileTitle', 'Rename file'),
       width: 360,
       content: AppTextField(
-        label: 'Name',
+        label: context.tr('context.rename.name', 'Name'),
         controller: _name,
         autofocus: true,
         textInputAction: TextInputAction.done,
@@ -1545,9 +1722,12 @@ final class _RenameDialogState extends State<RenameDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.tr('context.cancel', 'Cancel')),
         ),
-        FilledButton(onPressed: _submit, child: const Text('Rename')),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(context.tr('context.rename.confirm', 'Rename')),
+        ),
       ],
     );
   }
@@ -1619,18 +1799,48 @@ final class _SettingsSection extends StatelessWidget {
         ),
         ('Models', FluentIcons.bot_20_regular, SettingsPage.models),
         ('Tools', FluentIcons.toolbox_20_regular, SettingsPage.tools),
+        (
+          'Connections',
+          FluentIcons.plug_connected_20_regular,
+          SettingsPage.connections,
+        ),
         ('Skills', FluentIcons.book_toolbox_20_regular, SettingsPage.skills),
         ('Plugins', FluentIcons.puzzle_piece_20_regular, SettingsPage.plugins),
         ('Account', FluentIcons.person_20_regular, SettingsPage.account),
         ('About', FluentIcons.info_20_regular, SettingsPage.about),
       ];
 
+  /// The shown name of a settings page; the table above keeps the English
+  /// names (the fallback).
+  static String _pageLabel(
+    BuildContext context,
+    (String, IconData, SettingsPage) page,
+  ) => switch (page.$3) {
+    SettingsPage.general => context.tr(
+      'context.settings.general',
+      'General Settings',
+    ),
+    SettingsPage.models => context.tr('context.settings.models', 'Models'),
+    SettingsPage.tools => context.tr('context.settings.tools', 'Tools'),
+    SettingsPage.connections => context.tr(
+      'context.settings.connections',
+      'Connections',
+    ),
+    SettingsPage.skills => context.tr('context.settings.skills', 'Skills'),
+    SettingsPage.plugins => context.tr('context.settings.plugins', 'Plugins'),
+    SettingsPage.account => context.tr('context.settings.account', 'Account'),
+    SettingsPage.about => context.tr('context.settings.about', 'About'),
+  };
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller.settings,
     builder: (BuildContext context, Widget? child) => Column(
       children: <Widget>[
-        const AppPanelHeader(title: 'Settings', horizontalPadding: 12),
+        AppPanelHeader(
+          title: context.tr('context.settings.title', 'Settings'),
+          horizontalPadding: 12,
+        ),
         Expanded(
           child: ListView.separated(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -1644,7 +1854,7 @@ final class _SettingsSection extends StatelessWidget {
                     controller.settings.destination ==
                         MainPanelDestination.settings &&
                     controller.settings.activePage == page.$3,
-                label: page.$1,
+                label: _pageLabel(context, page),
                 onTap: () => controller.openSettingsPage(page.$3),
                 onSelection: onSelection,
               );
@@ -1685,7 +1895,11 @@ final class _FileTreeKeyboardScopeState extends State<_FileTreeKeyboardScope> {
     if (widget.controller.copySelectedWorkspaceNode()) {
       _showFileActionInfo(
         context,
-        'Copied ${_fileTreeNodeName(selected.path)}',
+        context.tr(
+          'context.files.copied',
+          'Copied {name}',
+          args: <String, Object?>{'name': _fileTreeNodeName(selected.path)},
+        ),
       );
     }
   }
@@ -1695,7 +1909,14 @@ final class _FileTreeKeyboardScopeState extends State<_FileTreeKeyboardScope> {
         widget.controller.selectedFileTreeNode;
     if (selected == null || selected.path.isEmpty) return;
     if (widget.controller.cutSelectedWorkspaceNode()) {
-      _showFileActionInfo(context, 'Cut ${_fileTreeNodeName(selected.path)}');
+      _showFileActionInfo(
+        context,
+        context.tr(
+          'context.files.cut',
+          'Cut {name}',
+          args: <String, Object?>{'name': _fileTreeNodeName(selected.path)},
+        ),
+      );
     }
   }
 
@@ -1705,9 +1926,19 @@ final class _FileTreeKeyboardScopeState extends State<_FileTreeKeyboardScope> {
     );
     if (!mounted || widget.controller.copiedWorkspaceNode == null) return;
     if (failure != null) {
-      _showFileActionMessage(context, "Couldn't paste: $failure");
+      _showFileActionMessage(
+        context,
+        context.tr(
+          'context.files.pasteFailed',
+          "Couldn't paste: {error}",
+          args: <String, Object?>{'error': failure},
+        ),
+      );
     } else {
-      _showFileActionInfo(context, 'Pasted');
+      _showFileActionInfo(
+        context,
+        context.tr('context.files.pasted', 'Pasted'),
+      );
     }
   }
 
@@ -1732,13 +1963,21 @@ final class _FileTreeKeyboardScopeState extends State<_FileTreeKeyboardScope> {
       items: <AppMenuItem<bool>>[
         AppMenuItem<bool>(
           value: true,
-          label: 'Paste',
+          label: context.tr('context.menu.paste', 'Paste'),
           icon: FluentIcons.clipboard_paste_20_regular,
         ),
       ],
     );
     if (paste != true || !context.mounted) return;
     await _pasteWorkspaceNode(context, controller, to: target);
+  }
+
+  void _openMenuByKey() {
+    final RenderObject? box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached) return;
+    unawaited(
+      _showWhitespaceMenu(context, box.localToGlobal(const Offset(48, 48))),
+    );
   }
 
   Future<void> _delete() async {
@@ -1774,6 +2013,10 @@ final class _FileTreeKeyboardScopeState extends State<_FileTreeKeyboardScope> {
           unawaited(_delete()),
       const SingleActivator(LogicalKeyboardKey.backspace): () =>
           unawaited(_delete()),
+      // The keyboard route to the paste menu (rows open their own menu first).
+      const SingleActivator(LogicalKeyboardKey.contextMenu): _openMenuByKey,
+      const SingleActivator(LogicalKeyboardKey.f10, shift: true):
+          _openMenuByKey,
     },
     child: Focus(
       focusNode: _focus,

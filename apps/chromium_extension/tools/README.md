@@ -23,7 +23,8 @@ Used through the host (`host_tools.js` -> `globalThis.subconsciousExtension`; se
 | select_option | update | `value` / `label` / `index` |
 | navigate | update | http(s) only |
 | go_back / go_forward | update | |
-| open_tab | create | optional http(s) `url`, `active` |
+| open_tab | create | optional http(s) `url`, `active`; start work in your own tab |
+| open_window | create | optional http(s) `url`, `focused`, `incognito` |
 | switch_tab | update | |
 | close_tab | delete | `tab_id` required |
 
@@ -59,12 +60,12 @@ Each call times out after 50 s (engine: 60 s).
 * `activeTab`: temporary access to the tab the user is on when they open the extension, granted by that
   gesture. `ensureAccess` treats the active tab as already covered, so the first action on the current page
   needs no site prompt. Reading/acting on the active tab therefore works out of the box.
-* `optional_host_permissions` `<all_urls>`: NOT granted at install. The extension asks for a site only when the
-  agent needs to read or act on a tab that is not the active one (or persist access across navigations). Before
-  acting the host checks `chrome.permissions.contains`; if access is missing and the tab is not the active tab it
-  tries `request` (only works in a user gesture) and otherwise returns "Grant access to <origin> in the extension
-  (Site access)"; the app turns that into an Allow button in the chat and re-runs the call after the click. Passive
-  WebMCP discovery stays gated on an explicit grant (it never prompts). Pages like chrome://, chrome-extension://,
+* `host_permissions` `<all_urls>`: granted at install. The background worker drives tabs the agent opened itself
+  with no panel open and nobody to click, which `activeTab` cannot cover. The user can still limit it (Site access:
+  "On click" / "On specific sites"); before acting the host checks `chrome.permissions.contains`, and if access is
+  missing and the tab is not the active tab it tries `request` (only works in a user gesture) and otherwise returns
+  "Grant access to <origin> in the extension (Site access)"; the app turns that into an Allow button in the chat and
+  re-runs the call after the click. Passive WebMCP discovery stays gated on the grant (it never prompts). Pages like chrome://, chrome-extension://,
   the Web Store, about:blank and the PDF viewer return "cannot access this page".
 
 ## WebMCP (group `webmcp`)

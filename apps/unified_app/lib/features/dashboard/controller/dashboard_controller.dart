@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart'
     show AppLifecycleListener, AppLifecycleState;
+import 'package:shared_ui_kit/shared_ui_kit.dart' show trs;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../chat/engine_llm_provider.dart';
@@ -16,6 +18,8 @@ import '../../editor/data/engine_draft_store.dart';
 import '../../extension/extension_host.dart';
 import '../../hive/executor_selection.dart';
 import '../../settings/controller/settings_controller.dart';
+import '../../client_tools/local_client_tools.dart';
+import '../../voice/floating/floating_voice_controller.dart';
 
 enum EngineConnectionStatus { disconnected, connecting, connected }
 
@@ -159,9 +163,23 @@ final class DashboardController extends ChangeNotifier {
   /// to close with it.
   VoidCallback? onEngineQuit;
 
+  /// Called when the engine says the language (the setting or a pack) changed
+  /// (`ui.language.changed`); the app then fetches the pack in use again.
+  VoidCallback? onLanguageChanged;
+
   /// Called when a connection attempt fails, even if the visible status did
   /// not change, so a link that was set up for it can be abandoned.
   VoidCallback? onConnectionAttemptFailed;
+
+  /// Called with each new engine event socket right after the dashboard
+  /// subscribed to it (the meeting island follows `meeting.state` frames from
+  /// here).
+  void Function(EngineSocket socket)? onEngineSocket;
+
+  /// Also called with each new engine event socket, after [onEngineSocket]
+  /// (the system-wide dictation shortcut follows `dictation.shortcut` frames).
+  final List<void Function(EngineSocket socket)> engineSocketListeners =
+      <void Function(EngineSocket socket)>[];
   static const Duration healthProbeInterval = Duration(seconds: 30);
   DateTime? _lastHealthProbe;
   static const Duration appStateSaveDebounce = Duration(milliseconds: 300);
@@ -189,6 +207,15 @@ final class DashboardController extends ChangeNotifier {
   final ExecutorDirectory? executors;
   final String? initialWorkspaceUuid;
   late final DashboardSettingsController settings;
+
+  /// The floating hold-to-talk button over other apps; set at start on the
+  /// clients that support it (Android), null elsewhere.
+  FloatingVoiceController? floatingVoice;
+
+  /// Tool groups this device runs for the engine itself (the Android
+  /// device-control tools). `main` adds providers; they are registered on
+  /// every new engine socket and answer `client.tool.request` for their group.
+  final LocalClientToolHost localTools = LocalClientToolHost();
 
   /// Every open editor tab, the unsaved text in them, and the rules that keep
   /// that text safe. It outlives the editor widget, so edits survive leaving
@@ -234,7 +261,10 @@ final class DashboardController extends ChangeNotifier {
         parsedPort < 1 ||
         parsedPort > 65535 ||
         (trimmedToken.isEmpty && !hasExplicitToken)) {
-      return 'Enter a host, a port from 1 to 65535, and a joining token.';
+      return trs(
+        'dashboard.remote.invalidInput',
+        'Enter a host, a port from 1 to 65535, and a joining token.',
+      );
     }
 
     try {
@@ -244,13 +274,16 @@ final class DashboardController extends ChangeNotifier {
         port: parsedPort,
       );
     } on FormatException {
-      return 'Enter a valid LAN host or IP address.';
+      return trs(
+        'dashboard.remote.invalidHost',
+        'Enter a valid LAN host or IP address.',
+      );
     }
     if (trimmedToken.isNotEmpty) _explicitToken = trimmedToken;
     await reconnectNow();
     return isConnected
         ? null
-        : '${error ?? 'Unable to connect to the specified engine.'}';
+        : '${error ?? trs('dashboard.remote.connectFailed', 'Unable to connect to the specified engine.')}';
   }
 
   static String _normalizeRemoteHost(String host) {
@@ -384,6 +417,16 @@ final class DashboardController extends ChangeNotifier {
   /// Why the sign-in card could not proceed (browser, paste or cancel failed).
   Object? oauthError;
   bool isSubmittingOAuth = false;
+
+  /// Head of the queue of credential forms the assistant asked for. The value the user types
+  /// goes to the engine over REST only: it is never part of a chat message or a tool call.
+  CredentialRequest? pendingCredential;
+  final List<CredentialRequest> _credentialQueue = <CredentialRequest>[];
+  final Map<String, Timer> _credentialExpiryTimers = <String, Timer>{};
+
+  /// Why the credential form could not be saved (the engine refused it, or a network failure).
+  Object? credentialError;
+  bool isSubmittingCredential = false;
   bool isLoadingWorkspaces = false;
   bool isLoadingThreads = false;
   bool isLoadingChat = false;
@@ -920,7 +963,12 @@ final class DashboardController extends ChangeNotifier {
 
   RestEngineClient get _agentClient =>
       repository?.rest ??
-      (throw StateError('The Subconscious engine is not connected.'));
+      (throw StateError(
+        trs(
+          'dashboard.workspace.engineNotConnected',
+          'The Subconscious engine is not connected.',
+        ),
+      ));
 
   Future<AgentInfo> createAgent(AgentRequest request) async {
     final AgentInfo created = await _agentClient
@@ -976,10 +1024,17 @@ final class DashboardController extends ChangeNotifier {
   Future<void> openAgentChat(AgentInfo agent) async {
     final RestEngineClient? client = repository?.rest;
     final Workspace? workspace =
-        (agent.workspaceUuid == null ? null : _workspaceByUuid(agent.workspaceUuid)) ??
+        (agent.workspaceUuid == null
+            ? null
+            : _workspaceByUuid(agent.workspaceUuid)) ??
         threadsWorkspace;
     if (client == null || !isConnected || workspace == null) {
-      throw StateError('Connect to a workspace before opening an agent chat.');
+      throw StateError(
+        trs(
+          'dashboard.agent.connectFirst',
+          'Connect to a workspace before opening an agent chat.',
+        ),
+      );
     }
 
     // Look for the agent's existing thread in this workspace.
@@ -1513,7 +1568,10 @@ final class DashboardController extends ChangeNotifier {
       ).timeout(resolveTimeout);
       if (discoveredRepository == null) {
         throw StateError(
-          'No reachable Subconscious engine was discovered. Start the engine or configure an explicit endpoint.',
+          trs(
+            'dashboard.connection.noEngine',
+            'No reachable Subconscious engine was discovered. Start the engine or configure an explicit endpoint.',
+          ),
         );
       }
       _repository = discoveredRepository;
@@ -1534,9 +1592,13 @@ final class DashboardController extends ChangeNotifier {
           settingsFailure.statusCode == 401) {
         _tokenRejected = true;
         throw StateError(
-          'The engine on port ${settingsFailure.uri.port} rejected this '
-          "app's token. Another Subconscious engine may be running; close "
-          'it and press Retry.',
+          trs(
+            'dashboard.connection.tokenRejected',
+            'The engine on port {port} rejected this '
+                "app's token. Another Subconscious engine may be running; close "
+                'it and press Retry.',
+            args: <String, Object?>{'port': settingsFailure.uri.port},
+          ),
         );
       }
       await _loadNavigationState();
@@ -1580,17 +1642,25 @@ final class DashboardController extends ChangeNotifier {
     _toolApprovalQueue.clear();
     _approvedUiToolActions.clear();
     _clearOAuth();
+    _clearCredentials();
     _engineEventRepository = eventRepository;
     _watchedThread = null;
     _engineEventSubscription = eventRepository.socket.frames.listen(
       _handleEngineEvent,
       onError: (_) {},
     );
+    onEngineSocket?.call(eventRepository.socket);
+    for (final void Function(EngineSocket socket) listener
+        in List<void Function(EngineSocket socket)>.of(engineSocketListeners)) {
+      listener(eventRepository.socket);
+    }
     eventRepository.socket.registerUiTools();
     _startExtensionTools(eventRepository.socket);
+    localTools.attach(eventRepository.socket);
     final ThreadInfo? openThread = selectedThread;
     if (openThread != null) _watchThread(eventRepository, openThread.uuid);
     unawaited(_recoverPendingOAuth(eventRepository));
+    unawaited(_recoverPendingCredentials(eventRepository));
   }
 
   /// Tool ids of every group the browser extension registered on the current
@@ -1861,6 +1931,20 @@ final class DashboardController extends ChangeNotifier {
           debugPrint('Ignored a malformed oauth.resolved frame.');
         }
         return;
+      case 'credential.request':
+        if (CredentialRequest.tryParseFrame(data)
+            case final CredentialRequest request) {
+          _enqueueCredential(request);
+        } else {
+          debugPrint('Ignored a malformed credential.request frame.');
+        }
+        return;
+      case 'credential.resolved':
+        final Object? resolvedRequest = data['request_id'];
+        if (resolvedRequest is String) _dismissCredential(resolvedRequest);
+        if (data['status'] == 'stored')
+          unawaited(settings.refreshConnections());
+        return;
       case 'task.status':
         final Object? taskThread = data['thread_uuid'];
         final Object? taskStatus = data['status'];
@@ -1872,6 +1956,33 @@ final class DashboardController extends ChangeNotifier {
         return;
       case 'engine.shutdown':
         onEngineQuit?.call();
+        return;
+      // Custom themes exist only through the assistant's theme_* tools: the
+      // engine says when the list changed and asks this window to apply one.
+      case 'ui.themes.changed':
+        unawaited(settings.loadCustomThemes());
+        return;
+      // The language is engine-wide: when it (or a pack) changes, every
+      // connected client fetches the pack in use again.
+      case 'ui.language.changed':
+        onLanguageChanged?.call();
+        return;
+      case 'ui.theme.apply':
+        if (data['theme'] case final String theme when theme.isNotEmpty) {
+          unawaited(_applyTheme(theme));
+        }
+        return;
+      case 'ui.theme.borders':
+        unawaited(
+          settings.updateGeneralSetting(
+            DashboardSettingsController.bordersKey,
+            switch (data['show']) {
+              true => 'Show',
+              false => 'Hide',
+              _ => 'Theme',
+            },
+          ),
+        );
         return;
       case 'clients.changed':
         // The engine's connected-client set changed: refresh the composer's
@@ -1918,6 +2029,18 @@ final class DashboardController extends ChangeNotifier {
         }
         return;
     }
+  }
+
+  /// Selects [theme] (a built-in name or `custom:<id>`), loading the custom
+  /// themes first so a theme made a moment ago is known.
+  Future<void> _applyTheme(String theme) async {
+    if (theme.startsWith(DashboardSettingsController.customThemePrefix)) {
+      await settings.loadCustomThemes();
+    }
+    await settings.updateGeneralSetting(
+      DashboardSettingsController.colourThemeKey,
+      theme,
+    );
   }
 
   void _enqueueToolApproval(WireFrame frame, Map<String, dynamic> data) {
@@ -2108,20 +2231,30 @@ final class DashboardController extends ChangeNotifier {
     oauthError = null;
     final Uri? uri = Uri.tryParse(authorization.url);
     if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      oauthError = 'The sign-in address is not a web link.';
+      oauthError = trs(
+        'dashboard.oauth.notWebLink',
+        'The sign-in address is not a web link.',
+      );
       notifyListeners();
       return;
     }
     try {
       if (!await oauthLauncher(uri)) {
-        oauthError =
-            'Could not open the browser. Copy this address and open '
-            'it yourself: ${authorization.url}';
+        oauthError = trs(
+          'dashboard.oauth.openFailedCopy',
+          'Could not open the browser. Copy this address and open '
+              'it yourself: {url}',
+          args: <String, Object?>{'url': authorization.url},
+        );
         notifyListeners();
       }
     } on Object catch (caughtError) {
       debugPrint('Opening the OAuth sign-in page failed: $caughtError');
-      oauthError = 'Could not open the browser: $caughtError';
+      oauthError = trs(
+        'dashboard.oauth.openFailed',
+        'Could not open the browser: {error}',
+        args: <String, Object?>{'error': caughtError},
+      );
       notifyListeners();
     }
   }
@@ -2135,7 +2268,10 @@ final class DashboardController extends ChangeNotifier {
     if (authorization == null || client == null || isSubmittingOAuth) return;
     final OAuthPaste? parsed = parseOAuthPaste(pasted);
     if (parsed == null) {
-      oauthError = 'Paste the address from your browser or the code.';
+      oauthError = trs(
+        'dashboard.oauth.pasteHint',
+        'Paste the address from your browser or the code.',
+      );
       notifyListeners();
       return;
     }
@@ -2186,6 +2322,127 @@ final class DashboardController extends ChangeNotifier {
     }
   }
 
+  // --- credential forms (the assistant asked for an API key or password) ---------------------
+
+  void _enqueueCredential(CredentialRequest request) {
+    if (pendingCredential?.requestId == request.requestId ||
+        _credentialQueue.any(
+          (CredentialRequest item) => item.requestId == request.requestId,
+        )) {
+      return;
+    }
+    final DateTime? expiresAt = request.expiresAt;
+    if (expiresAt != null) {
+      final Duration remaining = expiresAt.difference(DateTime.now());
+      if (remaining <= Duration.zero) return;
+      _credentialExpiryTimers[request.requestId] = Timer(
+        remaining,
+        () => _dismissCredential(request.requestId),
+      );
+    }
+    if (pendingCredential == null) {
+      pendingCredential = request;
+      credentialError = null;
+    } else {
+      _credentialQueue.add(request);
+    }
+    // Like an approval: the form must be visible even when the chat is hidden.
+    chatPanelVisible = true;
+    notifyListeners();
+  }
+
+  void _dismissCredential(String requestId) {
+    _credentialExpiryTimers.remove(requestId)?.cancel();
+    final int before = _credentialQueue.length;
+    _credentialQueue.removeWhere(
+      (CredentialRequest item) => item.requestId == requestId,
+    );
+    bool changed = _credentialQueue.length != before;
+    if (pendingCredential?.requestId == requestId) {
+      pendingCredential = _credentialQueue.isEmpty
+          ? null
+          : _credentialQueue.removeAt(0);
+      credentialError = null;
+      changed = true;
+    }
+    if (changed && !_disposed) notifyListeners();
+  }
+
+  void _clearCredentials() {
+    for (final Timer timer in _credentialExpiryTimers.values) {
+      timer.cancel();
+    }
+    _credentialExpiryTimers.clear();
+    _credentialQueue.clear();
+    pendingCredential = null;
+    credentialError = null;
+  }
+
+  /// Picks up credential forms that were requested while this client was not listening.
+  Future<void> _recoverPendingCredentials(EngineRepository source) async {
+    try {
+      final List<CredentialRequest> pending = await source.rest
+          .listPendingCredentials()
+          .timeout(requestTimeout);
+      if (_disposed || !identical(_engineEventRepository, source)) return;
+      pending.forEach(_enqueueCredential);
+    } on Object catch (caughtError) {
+      // An older engine has no such route; frames still deliver new prompts.
+      debugPrint('Could not list pending credential requests: $caughtError');
+    }
+  }
+
+  /// Sends what the user typed to the engine. The form stays (with the engine's reason in
+  /// [credentialError]) when the engine refuses; the secret is not kept anywhere here.
+  Future<void> submitCredential(String secret, {String? username}) async {
+    final CredentialRequest? request = pendingCredential;
+    final RestEngineClient? client = repository?.rest;
+    if (request == null || client == null || isSubmittingCredential) return;
+    credentialError = null;
+    isSubmittingCredential = true;
+    notifyListeners();
+    try {
+      await client
+          .submitCredential(
+            request.requestId,
+            secret: secret,
+            username: username,
+          )
+          .timeout(requestTimeout);
+      isSubmittingCredential = false;
+      _dismissCredential(request.requestId);
+      unawaited(settings.refreshConnections());
+    } on Object catch (caughtError) {
+      isSubmittingCredential = false;
+      credentialError = caughtError is EngineApiException
+          ? (caughtError.engineMessage ?? caughtError.toString())
+          : caughtError;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Dismisses the credential form; the engine tells the assistant it was not provided.
+  Future<void> cancelCredential() async {
+    final CredentialRequest? request = pendingCredential;
+    final RestEngineClient? client = repository?.rest;
+    if (request == null || client == null) return;
+    credentialError = null;
+    try {
+      await client.cancelCredential(request.requestId).timeout(requestTimeout);
+      _dismissCredential(request.requestId);
+    } on EngineApiException catch (caughtError) {
+      if (caughtError.statusCode == 404) {
+        _dismissCredential(request.requestId);
+        return;
+      }
+      credentialError = caughtError.engineMessage ?? caughtError.toString();
+      if (!_disposed) notifyListeners();
+    } on Object catch (caughtError) {
+      credentialError = caughtError;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   Future<void> _handleClientToolRequest(
     WireFrame frame,
     Map<String, dynamic> data,
@@ -2202,6 +2459,17 @@ final class DashboardController extends ChangeNotifier {
     if (socket == null || turnId == null || requestId == null) return;
     final Object? rawGroup = data['group'];
     if (rawGroup is String && rawGroup.isNotEmpty) {
+      // A tool group this device runs itself (Android device control).
+      if (await localTools.handle(
+        socket: socket,
+        turnId: turnId,
+        requestId: requestId,
+        group: rawGroup,
+        toolName: toolName,
+        arguments: rawArguments,
+      )) {
+        return;
+      }
       // A client tool group (browser extension), not one of the UI tools.
       await _handleExtensionToolRequest(
         socket,
@@ -2511,8 +2779,14 @@ final class DashboardController extends ChangeNotifier {
     if (currentRepository == null || provider == null) return;
     final int eventVersion = ++_engineEventVersion;
     try {
+      // Reload as much as is on screen (older pages the user scrolled back
+      // through stay), plus room for what the turn just added.
+      final int window = math.max(
+        EngineLlmProvider.historyPageSize,
+        provider.storedCount + EngineLlmProvider.historyPageSize,
+      );
       final List<ChatMessage> messages = await currentRepository
-          .listMessages(threadUuid)
+          .listMessages(threadUuid, limit: window)
           .timeout(requestTimeout);
       if (_disposed ||
           eventVersion != _engineEventVersion ||
@@ -2522,7 +2796,10 @@ final class DashboardController extends ChangeNotifier {
         return;
       }
       _messageCache[threadUuid] = messages;
-      provider.replaceEngineHistory(messages);
+      provider.replaceEngineHistory(
+        messages,
+        hasOlder: messages.length >= window,
+      );
     } on Object {
       // Remote updates are opportunistic; the current view remains usable on failure.
     }
@@ -2877,7 +3154,7 @@ final class DashboardController extends ChangeNotifier {
 
     try {
       final List<ChatMessage> messages = await currentRepository
-          .listMessages(thread.uuid)
+          .listMessages(thread.uuid, limit: EngineLlmProvider.historyPageSize)
           .timeout(requestTimeout);
       _messageCache[thread.uuid] = messages;
       if (_disposed ||
@@ -2894,7 +3171,10 @@ final class DashboardController extends ChangeNotifier {
             modelId: thread.defaultModelId ?? threadsWorkspace?.defaultModelId,
           );
       provider.replaceRepository(currentRepository);
-      provider.replaceEngineHistory(messages);
+      provider.replaceEngineHistory(
+        messages,
+        hasOlder: messages.length >= EngineLlmProvider.historyPageSize,
+      );
       chatProvider = provider;
       _watchThread(currentRepository, thread.uuid);
     } on Object catch (caughtError) {
@@ -2951,7 +3231,12 @@ final class DashboardController extends ChangeNotifier {
     final RestEngineClient? client = repository?.rest;
     final EngineLlmProvider? draftProvider = chatProvider;
     if (workspace == null || client == null || draftProvider == null) {
-      throw StateError('Choose a chat workspace before sending a message.');
+      throw StateError(
+        trs(
+          'dashboard.chat.chooseWorkspaceToSend',
+          'Choose a chat workspace before sending a message.',
+        ),
+      );
     }
     if (selectedThread != null) return draftProvider;
 
@@ -2970,7 +3255,12 @@ final class DashboardController extends ChangeNotifier {
         selectedThread != null ||
         !identical(chatProvider, draftProvider) ||
         threadsWorkspace?.uuid != workspace.uuid) {
-      throw StateError('The active draft changed while it was being created.');
+      throw StateError(
+        trs(
+          'dashboard.chat.draftChanged',
+          'The active draft changed while it was being created.',
+        ),
+      );
     }
 
     threads = <ThreadInfo>[
@@ -2993,7 +3283,12 @@ final class DashboardController extends ChangeNotifier {
     final Workspace? workspace = threadsWorkspace;
     final RestEngineClient? client = repository?.rest;
     if (workspace == null || client == null) {
-      throw StateError('Choose a chat workspace before creating a thread.');
+      throw StateError(
+        trs(
+          'dashboard.chat.chooseWorkspaceToCreate',
+          'Choose a chat workspace before creating a thread.',
+        ),
+      );
     }
     final ThreadInfo created = await client
         .createThread(
@@ -3028,7 +3323,12 @@ final class DashboardController extends ChangeNotifier {
   }) async {
     final RestEngineClient client =
         repository?.rest ??
-        (throw StateError('The Subconscious engine is not connected.'));
+        (throw StateError(
+          trs(
+            'dashboard.workspace.engineNotConnected',
+            'The Subconscious engine is not connected.',
+          ),
+        ));
     final ThreadInfo updated = await client
         .updateThread(
           threadUuid: thread.uuid,
@@ -3070,7 +3370,12 @@ final class DashboardController extends ChangeNotifier {
   }) async {
     final RestEngineClient client =
         repository?.rest ??
-        (throw StateError('The Subconscious engine is not connected.'));
+        (throw StateError(
+          trs(
+            'dashboard.workspace.engineNotConnected',
+            'The Subconscious engine is not connected.',
+          ),
+        ));
     final Workspace updated = await client
         .updateWorkspace(
           workspaceUuid: workspace.uuid,
@@ -3094,7 +3399,12 @@ final class DashboardController extends ChangeNotifier {
   Future<void> deleteWorkspace(Workspace workspace) async {
     final RestEngineClient client =
         repository?.rest ??
-        (throw StateError('The Subconscious engine is not connected.'));
+        (throw StateError(
+          trs(
+            'dashboard.workspace.engineNotConnected',
+            'The Subconscious engine is not connected.',
+          ),
+        ));
     await client.deleteWorkspace(workspace.uuid).timeout(requestTimeout);
     _forgetWorkspace(workspace.uuid);
 
@@ -3407,6 +3717,32 @@ final class DashboardController extends ChangeNotifier {
     } finally {
       notifyListeners();
     }
+  }
+
+  /// Shows what a tool call did to a file: opens the file in the editor (or
+  /// switches to its tab), then shows [change] over it. False when the file
+  /// is not in the active workspace's folders or cannot be opened (a deleted
+  /// file); the caller then shows the change on its own.
+  Future<bool> showToolCallChanges(FileChange change) async {
+    final List<WorkspaceDirectoryRoot> known = fileRoots;
+    if (known.isEmpty) return false;
+    final List<String> roots = List<String>.filled(known.last.index + 1, '');
+    for (final WorkspaceDirectoryRoot root in known) {
+      roots[root.index] = root.path;
+    }
+    final WorkspaceFileReference? reference = workspaceReferenceForPath(
+      change.path,
+      roots,
+    );
+    if (reference == null) return false;
+    await activateSection(DashboardSection.files);
+    if (!await openWorkspaceFile(reference.rootIndex, reference.path)) {
+      return false;
+    }
+    final EditorTab? tab = documents.active;
+    if (tab == null || tab.key != reference.key) return false;
+    documents.showChanges(tab, change);
+    return true;
   }
 
   /// Checks the open files against the disk, for example after the assistant
@@ -4012,11 +4348,13 @@ final class DashboardController extends ChangeNotifier {
       timer.cancel();
     }
     _oauthExpiryTimers.clear();
+    _clearCredentials();
     for (final _SiteAccessWaiter waiter in _siteAccessQueue) {
       waiter.timer.cancel();
     }
     _siteAccessQueue.clear();
     _engineEventRepository = null;
+    localTools.dispose();
     _unsubscribeExtensionTools?.call();
     _unsubscribeExtensionTools = null;
     _extensionTools.clear();

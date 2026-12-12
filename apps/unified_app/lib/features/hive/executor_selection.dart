@@ -1,7 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// One place a task can run (webrtc.md 7.4).
+/// One engine a task can run on (webrtc.md 7.4).
+///
+/// Connected clients (the browser extension, the phone, ...) are not options: an
+/// agent reaches them on its own through the tools they register, see
+/// [ConnectedClient].
 @immutable
 final class ExecutorOption {
   const ExecutorOption({
@@ -9,7 +13,6 @@ final class ExecutorOption {
     this.nodeId,
     this.platform,
     this.tier,
-    this.clientId,
   });
 
   /// Hive node id; null means the engine this app is connected to (default).
@@ -20,24 +23,13 @@ final class ExecutorOption {
   /// Connection tier of an open link (`direct`, `ws-relay`, ...), if any.
   final String? tier;
 
-  /// Id of a connected client (not an engine) whose client-specific tools run
-  /// the turn's tool calls. When set, the model still runs on the connected
-  /// engine; only the tool calls are routed to this client. Mutually exclusive
-  /// with [nodeId].
-  final String? clientId;
+  bool get isHome => nodeId == null;
 
-  bool get isHome => nodeId == null && clientId == null;
-
-  /// A connected client rather than an engine node.
-  bool get isClient => clientId != null;
-
-  /// A stable id for this option in the picker: the engine node, the client,
-  /// or the empty string for home.
-  String get selectionKey =>
-      clientId != null ? 'client:$clientId' : (nodeId ?? '');
+  /// A stable id for this option in the picker: the engine node, or the empty
+  /// string for home.
+  String get selectionKey => nodeId ?? '';
 
   String get subtitle => <String>[
-    if (isClient) 'client',
     if (platform != null && platform!.isNotEmpty) platform!,
     if (tier != null && tier!.isNotEmpty) tier!,
   ].join(' \u00b7 ');
@@ -48,21 +40,50 @@ final class ExecutorOption {
       other.nodeId == nodeId &&
       other.name == name &&
       other.platform == platform &&
-      other.tier == tier &&
-      other.clientId == clientId;
+      other.tier == tier;
 
   @override
-  int get hashCode => Object.hash(nodeId, name, platform, tier, clientId);
+  int get hashCode => Object.hash(nodeId, name, platform, tier);
 }
 
-/// A client connected to the engine this app talks to, offered in the composer
-/// as a run-on target so a turn's client-specific tools run there.
+/// One group of tools a connected client offers the agent (for example the
+/// browser extension's `browser` group).
+@immutable
+final class ClientToolSummary {
+  const ClientToolSummary({
+    required this.group,
+    required this.title,
+    required this.count,
+  });
+
+  final String group;
+  final String title;
+  final int count;
+
+  static ClientToolSummary? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final Object? group = raw['group'];
+    if (group is! String || group.isEmpty) return null;
+    final Object? title = raw['title'];
+    final Object? count = raw['count'];
+    return ClientToolSummary(
+      group: group,
+      title: title is String && title.isNotEmpty ? title : group,
+      count: count is num ? count.toInt() : 0,
+    );
+  }
+}
+
+/// A client connected to the engine this app talks to. When it has registered
+/// tools, the agent can act through it on its own (open a page in the browser,
+/// run a command, tap on the phone); nobody has to pick it.
 @immutable
 final class ConnectedClient {
   const ConnectedClient({
     required this.id,
     required this.name,
     this.type,
+    this.tools = const <ClientToolSummary>[],
   });
 
   final String id;
@@ -71,40 +92,61 @@ final class ConnectedClient {
   /// Client type (`browser_extension`, `desktop`, ...), for the subtitle.
   final String? type;
 
+  /// The tool groups this client has registered with the engine.
+  final List<ClientToolSummary> tools;
+
+  /// True when the agent can act through this client right now.
+  bool get canAct => tools.any((ClientToolSummary t) => t.count > 0);
+
+  /// What the agent can do here, e.g. `Browser (17 tools)`.
+  String get toolsLabel => tools
+      .where((ClientToolSummary t) => t.count > 0)
+      .map(
+        (ClientToolSummary t) =>
+            '${t.title} (${t.count} ${t.count == 1 ? 'tool' : 'tools'})',
+      )
+      .join(', ');
+
   static ConnectedClient? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final Object? id = raw['id'];
     if (id is! String || id.isEmpty) return null;
     final Object? name = raw['name'];
     final Object? type = raw['type'];
+    final Object? tools = raw['tools'];
     return ConnectedClient(
       id: id,
       name: name is String && name.isNotEmpty ? name : id,
       type: type is String && type.isNotEmpty ? type : null,
+      tools: <ClientToolSummary>[
+        if (tools is List)
+          for (final Object? entry in tools)
+            if (ClientToolSummary.tryParse(entry)
+                case final ClientToolSummary summary)
+              summary,
+      ],
     );
   }
 }
 
 /// Source of executor choices for the composer and the devices page.
 abstract interface class ExecutorDirectory implements Listenable {
-  /// Home engine first, other active online full nodes, then connected clients
-  /// (which run only the turn's client tools, not the model).
+  /// Home engine first, then other active online full nodes.
   List<ExecutorOption> get options;
+
+  /// Connected clients the agent can act through (they have registered tools).
+  List<ConnectedClient> get actingClients;
 
   /// Display name for [nodeId] (a node of the hive), or null when unknown.
   String? nameOf(String nodeId);
 
-  /// Display name for a connected client id, or null when unknown.
-  String? clientNameOf(String clientId);
-
-  /// Replaces the connected-client run-on targets (from a live
-  /// `clients.changed` engine frame), so the composer picker updates at once.
+  /// Replaces the connected clients (from a live `clients.changed` engine
+  /// frame), so the composer button updates at once.
   void applyConnectedClients(List<ConnectedClient> clients);
 
   Future<String?> loadSelection(String threadUuid);
   Future<void> saveSelection(String threadUuid, String? nodeId);
 }
-
 /// Per thread executor choice kept on this device only (never synced).
 abstract interface class ExecutorPreferenceStore {
   Future<String?> read(String threadUuid);

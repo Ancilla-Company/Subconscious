@@ -3,6 +3,26 @@ import 'dart:async';
 import 'package:core_business_logic/core_business_logic.dart' as core;
 import 'package:flutter/foundation.dart';
 
+/// Tool-call markup some models leaked into their text (DeepSeek's
+/// `<｜DSML｜function_calls>` block and similar special tokens). The engine now
+/// filters it out; this cleans replies stored before that.
+final RegExp _leakedBlock = RegExp(
+  '<[\uff5c|]\\s*(?:DSML[\uff5c|]\\s*)?(?:function[_\u2581]calls|tool[_\u2581]calls(?:[_\u2581]begin)?)[\\s\\S]*?(?:</?[\uff5c|]\\s*(?:DSML[\uff5c|]\\s*)?(?:function[_\u2581]calls|tool[_\u2581]calls[_\u2581]end)[^<>\\n]{0,40}>|\$)',
+  caseSensitive: false,
+);
+final RegExp _leakedToken = RegExp(
+  '</?\uff5c[^<>\\n\uff5c]{0,80}(?:\uff5c[^<>\\n\uff5c]{0,80}){0,3}(?:>|\$)',
+);
+
+/// [text] without leaked tool-call markup.
+String stripToolCallMarkup(String text) {
+  if (!text.contains('\uff5c') && !text.contains('<|')) return text;
+  final String cleaned = text
+      .replaceAll(_leakedBlock, '')
+      .replaceAll(_leakedToken, '');
+  return cleaned == text ? text : cleaned.trimRight();
+}
+
 /// What a timeline entry is. [tool] entries are not model replies: they record
 /// a tool call (with its approval and any sub-agent steps) and are shown as
 /// collapsed activity cards.
@@ -105,14 +125,7 @@ final class EngineLlmProvider extends ChangeNotifier {
   /// engine through the unchanged chat path.
   String? executorNodeId;
 
-  /// A connected client whose client-specific tools should answer this thread's
-  /// tool calls. The model still runs on the connected engine (the normal chat
-  /// path), so this is independent of [executorNodeId] (remote-engine routing):
-  /// at most one is set at a time. Null asks the driving client, as before.
-  String? clientExecutorId;
-
-  /// Resolves a node or client id to a display name (set by the app from the
-  /// hive directory / connected-client list).
+  /// Resolves a node id to a display name (set by the app from the hive directory).
   String? Function(String nodeId)? nodeNameOf;
 
   /// State of the task started by the latest remote-executor message.
@@ -143,17 +156,6 @@ final class EngineLlmProvider extends ChangeNotifier {
   void selectExecutor(String? nodeId) {
     if (executorNodeId == nodeId) return;
     executorNodeId = nodeId;
-    // An engine executor and a client executor are mutually exclusive targets.
-    if (nodeId != null) clientExecutorId = null;
-    notifyListeners();
-  }
-
-  /// Chooses a connected client to answer this thread's client tool calls (the
-  /// model still runs on the engine). Null clears it.
-  void selectClientExecutor(String? clientId) {
-    if (clientExecutorId == clientId) return;
-    clientExecutorId = clientId;
-    if (clientId != null) executorNodeId = null;
     notifyListeners();
   }
 
@@ -213,6 +215,128 @@ final class EngineLlmProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How many messages one page of history holds.
+  static const int historyPageSize = 50;
+
+  /// True while stored messages older than the first one shown may exist.
+  bool hasOlder = false;
+
+  /// True while an older page is being fetched.
+  bool isLoadingOlder = false;
+
+  /// How many shown messages are stored ones. A refresh asks for at least this
+  /// many, so the pages the user scrolled back through stay loaded.
+  int get storedCount => _history.where((m) => m.serverId != null).length;
+
+  /// The timeline entry for one stored message; null for rows that are not
+  /// shown (unknown roles, tool rows that do not parse).
+  EngineChatMessage? _fromStored(core.ChatMessage message) {
+    final EngineChatMessage? converted = switch (message.role.toLowerCase()) {
+      'user' => EngineChatMessage.user(
+        message.content,
+        attachments: message.attachments,
+      ),
+      'assistant' => EngineChatMessage.assistant(
+        stripToolCallMarkup(message.content),
+      ),
+      'system' => EngineChatMessage.system(message.content),
+      'tool' => switch (core.ToolCallInfo.tryParseRecord(
+        message.content,
+        id: message.uuid,
+      )) {
+        final core.ToolCallInfo call => EngineChatMessage.tool(call),
+        null => null,
+      },
+      _ => null,
+    };
+    if (converted == null) return null;
+    converted.serverId = message.uuid;
+    converted.authorAgentUuid = message.authorAgentUuid;
+    // Carry the stored telemetry onto the rebuilt bubble, so the elapsed/token footer
+    // shows on every reloaded assistant message, not just the one that streamed live.
+    if (converted.origin == EngineChatMessageOrigin.assistant) {
+      converted.elapsed = message.elapsed;
+      final int? stored = message.totalTokens;
+      if (stored != null && stored > 0) {
+        converted.tokens = stored;
+        converted.tokensEstimated = false;
+      }
+    }
+    return converted;
+  }
+
+  /// Fetches the page of stored messages just older than the first one shown
+  /// and puts it in front. Does nothing when there is none or one is loading.
+  Future<void> loadOlder() async {
+    final core.EngineRepository? engine = repository;
+    final String? thread = threadUuid;
+    if (!hasOlder || isLoadingOlder || engine == null || thread == null) {
+      return;
+    }
+    String? first;
+    for (final EngineChatMessage message in _history) {
+      if (message.serverId != null) {
+        first = message.serverId;
+        break;
+      }
+    }
+    if (first == null) {
+      hasOlder = false;
+      return;
+    }
+    isLoadingOlder = true;
+    notifyListeners();
+    try {
+      final List<core.ChatMessage> page = await engine.listMessages(
+        thread,
+        limit: historyPageSize,
+        before: first,
+      );
+      if (_disposed || threadUuid != thread) return;
+      final Set<String> known = <String>{
+        for (final EngineChatMessage message in _history)
+          if (message.serverId != null) message.serverId!,
+      };
+      final List<EngineChatMessage> older = <EngineChatMessage>[];
+      for (final core.ChatMessage stored in page) {
+        if (known.contains(stored.uuid)) continue;
+        final EngineChatMessage? converted = _fromStored(stored);
+        if (converted == null) continue;
+        older.add(converted);
+        _timestamps[converted] = stored.createdAt;
+      }
+      _history.insertAll(0, older);
+      hasOlder = page.length >= historyPageSize;
+    } on Object {
+      // A failed page leaves the thread as it was; scrolling up tries again.
+    } finally {
+      isLoadingOlder = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Shows the stored message [uuid] with a few older ones before it and the
+  /// rest of the thread after it, so a search hit can be read in place.
+  /// Returns false when the message could not be loaded.
+  Future<bool> loadAround(String uuid) async {
+    final core.EngineRepository? engine = repository;
+    final String? thread = threadUuid;
+    if (engine == null || thread == null) return false;
+    if (_history.any((m) => m.serverId == uuid)) return true;
+    try {
+      final List<core.ChatMessage> page = await engine.listMessages(
+        thread,
+        around: uuid,
+      );
+      if (_disposed || threadUuid != thread) return false;
+      if (!page.any((m) => m.uuid == uuid)) return false;
+      replaceEngineHistory(page, hasOlder: true);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Replaces the timeline with the stored thread.
   ///
   /// While a turn runs here, the engine is already storing its text and tool
@@ -221,7 +345,11 @@ final class EngineLlmProvider extends ChangeNotifier {
   /// that turn and are skipped; the live entries stay, so nothing is shown
   /// twice and nothing disappears mid-turn. Once the turn ends, the next
   /// refresh swaps everything for the stored copy.
-  void replaceEngineHistory(Iterable<core.ChatMessage> messages) {
+  void replaceEngineHistory(
+    Iterable<core.ChatMessage> messages, {
+    bool? hasOlder,
+  }) {
+    if (hasOlder != null) this.hasOlder = hasOlder;
     final bool running = _activeTurns > 0;
     final Set<String> known = <String>{
       for (final EngineChatMessage message in _history)
@@ -237,35 +365,8 @@ final class EngineLlmProvider extends ChangeNotifier {
     _timestamps.clear();
     for (final core.ChatMessage message in messages) {
       if (running && !known.contains(message.uuid)) continue;
-      final EngineChatMessage? converted = switch (message.role.toLowerCase()) {
-        'user' => EngineChatMessage.user(
-          message.content,
-          attachments: message.attachments,
-        ),
-        'assistant' => EngineChatMessage.assistant(message.content),
-        'system' => EngineChatMessage.system(message.content),
-        'tool' => switch (core.ToolCallInfo.tryParseRecord(
-          message.content,
-          id: message.uuid,
-        )) {
-          final core.ToolCallInfo call => EngineChatMessage.tool(call),
-          null => null,
-        },
-        _ => null,
-      };
+      final EngineChatMessage? converted = _fromStored(message);
       if (converted != null) {
-        converted.serverId = message.uuid;
-        converted.authorAgentUuid = message.authorAgentUuid;
-        // Carry the stored telemetry onto the rebuilt bubble, so the elapsed/token footer
-        // shows on every reloaded assistant message, not just the one that streamed live.
-        if (converted.origin == EngineChatMessageOrigin.assistant) {
-          converted.elapsed = message.elapsed;
-          final int? stored = message.totalTokens;
-          if (stored != null && stored > 0) {
-            converted.tokens = stored;
-            converted.tokensEstimated = false;
-          }
-        }
         _history.add(converted);
         _timestamps[converted] = message.createdAt;
       }
@@ -338,6 +439,7 @@ final class EngineLlmProvider extends ChangeNotifier {
             arguments: call.arguments,
             output: call.output,
             error: call.error,
+            changes: call.changes,
           );
         }
       case core.ChatToolProgress(:final toolCallId, :final step):
@@ -433,29 +535,33 @@ final class EngineLlmProvider extends ChangeNotifier {
 
   /// Starts a turn that this provider owns, so it survives the panel going
   /// away. Completes when the turn ends and fails if the turn failed.
-  Future<void> runTurn(String prompt, {core.ChatFileContext? fileContext,
-      List<String>? mentionedAgents}) {
+  Future<void> runTurn(
+    String prompt, {
+    core.ChatFileContext? fileContext,
+    List<String>? mentionedAgents,
+  }) {
     final Completer<void> completion = Completer<void>();
     lastError = null;
     late final StreamSubscription<String> subscription;
-    subscription = sendMessageStream(
-      prompt,
-      fileContext: fileContext,
-      mentionedAgents: mentionedAgents,
-    ).listen(
-      (_) {
-        // Notifications from sendMessageStream redraw the streaming response.
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        lastError = error;
-        if (!completion.isCompleted)
-          completion.completeError(error, stackTrace);
-      },
-      onDone: () {
-        if (!completion.isCompleted) completion.complete();
-      },
-      cancelOnError: true,
-    );
+    subscription =
+        sendMessageStream(
+          prompt,
+          fileContext: fileContext,
+          mentionedAgents: mentionedAgents,
+        ).listen(
+          (_) {
+            // Notifications from sendMessageStream redraw the streaming response.
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            lastError = error;
+            if (!completion.isCompleted)
+              completion.completeError(error, stackTrace);
+          },
+          onDone: () {
+            if (!completion.isCompleted) completion.complete();
+          },
+          cancelOnError: true,
+        );
     _turnSubscription = subscription;
     _turnCompletion = completion;
     unawaited(
@@ -481,8 +587,11 @@ final class EngineLlmProvider extends ChangeNotifier {
     if (completion != null && !completion.isCompleted) completion.complete();
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     unawaited(cancelTurn());
     super.dispose();
   }
@@ -534,7 +643,6 @@ final class EngineLlmProvider extends ChangeNotifier {
         mentionedAgents: mentionedAgents,
         onActivity: onActivity,
         onDone: onDone,
-        clientExecutor: clientExecutorId,
       );
     }
     return _runTask(prompt, executor, fileContext, onActivity);

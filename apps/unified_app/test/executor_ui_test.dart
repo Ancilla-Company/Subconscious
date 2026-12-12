@@ -86,16 +86,15 @@ final class _Directory extends ChangeNotifier implements ExecutorDirectory {
   @override
   String? nameOf(String nodeId) =>
       options.where((ExecutorOption o) => o.nodeId == nodeId).firstOrNull?.name;
+  List<ConnectedClient> connected = const <ConnectedClient>[];
   @override
-  String? clientNameOf(String clientId) =>
-      options.where((ExecutorOption o) => o.clientId == clientId).firstOrNull?.name;
+  List<ConnectedClient> get actingClients => <ConnectedClient>[
+    for (final ConnectedClient c in connected)
+      if (c.canAct) c,
+  ];
   @override
   void applyConnectedClients(List<ConnectedClient> clients) {
-    options = <ExecutorOption>[
-      ...options.where((ExecutorOption o) => !o.isClient),
-      for (final ConnectedClient c in clients)
-        ExecutorOption(clientId: c.id, name: c.name, platform: c.type),
-    ];
+    connected = clients;
     notifyListeners();
   }
   @override
@@ -116,10 +115,13 @@ const ExecutorOption _laptop = ExecutorOption(
   platform: 'macos',
   tier: 'ws-relay',
 );
-const ExecutorOption _browser = ExecutorOption(
-  clientId: 'c_browser',
-  name: 'Browser extension',
-  platform: 'browser_extension',
+const ConnectedClient _browser = ConnectedClient(
+  id: 'c_browser',
+  name: 'Chromium extension (background)',
+  type: 'browser_extension',
+  tools: <ClientToolSummary>[
+    ClientToolSummary(group: 'browser', title: 'Browser', count: 17),
+  ],
 );
 
 void main() {
@@ -174,32 +176,41 @@ void main() {
   );
 
   testWidgets(
-    'a connected client is offered and reported as a client target',
+    'connected clients the agent can act through are listed, not selectable',
     (WidgetTester tester) async {
       final (EngineLlmProvider provider, _) = await providerOver();
-      final _Directory directory = _Directory(<ExecutorOption>[_home, _browser]);
-      ExecutorOption? chosen;
+      final _Directory directory = _Directory(<ExecutorOption>[_home]);
+      int selections = 0;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: ExecutorPicker(
               provider: provider,
               directory: directory,
-              onSelected: (ExecutorOption? option) => chosen = option,
+              onSelected: (ExecutorOption? _) => selections++,
             ),
           ),
         ),
       );
-      await tester.tap(find.byKey(const ValueKey<String>('executor-picker')));
+      // Nothing connected can act yet: the composer stays uncluttered.
+      expect(find.byKey(const ValueKey<String>('connected-clients')), findsNothing);
+
+      directory.applyConnectedClients(<ConnectedClient>[
+        _browser,
+        // A client with no tools is connected but the agent cannot act through it.
+        const ConnectedClient(id: 'c_desktop', name: 'Desktop app', type: 'desktop'),
+      ]);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('connected-clients')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('executor-picker')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('connected-clients')));
       await tester.pumpAndSettle();
-      expect(find.text('Browser extension'), findsOneWidget);
-      expect(find.text('client \u00b7 browser_extension'), findsOneWidget);
-      await tester.tap(
-        find.byKey(const ValueKey<String>('executor-client:c_browser')),
-      );
+      expect(find.text('Chromium extension (background)'), findsOneWidget);
+      expect(find.text('Browser (17 tools)'), findsOneWidget);
+      expect(find.text('Desktop app'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('connected-client-c_browser')));
       await tester.pumpAndSettle();
-      expect(chosen?.isClient, isTrue);
-      expect(chosen?.clientId, 'c_browser');
+      expect(selections, 0);
     },
   );
 
@@ -296,7 +307,7 @@ void main() {
     expect(link.sent.any((Envelope e) => e.type == 'task.submit'), isFalse);
   });
 
-  test('a client executor runs on the engine and carries client_executor', () async {
+  test('chat.send never names a client: the agent picks where to act', () async {
     final (EngineLlmProvider provider, _Link link) = await providerOver();
     link.script = (Envelope e) {
       if (e.type != 'chat.send') return;
@@ -313,7 +324,6 @@ void main() {
         Envelope(type: 'chat.done', id: e.id, data: const <String, dynamic>{}),
       );
     };
-    provider.selectClientExecutor('c_browser');
     final List<String> deltas = await provider
         .sendMessageStream('hello')
         .toList();
@@ -324,7 +334,7 @@ void main() {
     final Envelope chat = link.sent.firstWhere(
       (Envelope e) => e.type == 'chat.send',
     );
-    expect(chat.dataMap!['client_executor'], 'c_browser');
+    expect(chat.dataMap!.containsKey('client_executor'), isFalse);
   });
 
   test('a failed task keeps its error and marks the state failed', () async {

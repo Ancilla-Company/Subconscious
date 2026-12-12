@@ -2,13 +2,31 @@ import 'dart:async';
 
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart'
+    show AppCustomTheme, AppFloatingSide;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../app_client.dart';
 
-enum MainPanelDestination { utility, workspace, agent, files, plugins, settings }
+enum MainPanelDestination {
+  utility,
+  workspace,
+  agent,
+  files,
+  plugins,
+  settings,
+}
 
-enum SettingsPage { general, models, tools, skills, plugins, account, about }
+enum SettingsPage {
+  general,
+  models,
+  tools,
+  connections,
+  skills,
+  plugins,
+  account,
+  about,
+}
 
 enum AppLightingMode { device, light, dark }
 
@@ -64,14 +82,57 @@ final class DashboardSettingsController extends ChangeNotifier {
   /// Installing a plugin may download and extract a zip, so it gets a longer
   /// budget than an ordinary request.
   static const Duration installTimeout = Duration(seconds: 60);
+
   /// Settings are scoped to this client's form factor (`desktop`, `web`,
   /// `mobile`, `browser`), so each surface keeps its own theme, layout and
   /// drafts instead of sharing one `flutter` scope across every client.
   static String get settingsClient => AppClient.formFactor;
   static const String modeKey = 'mode';
   static const String colourThemeKey = 'colour_theme';
+
+  // The UI language is not a client setting: it is the engine-wide `language`
+  // setting, owned by the engine and followed through LanguageController.
   static const String sidebarPositionKey = 'sidebar_position';
   static const String panelConfigurationKey = 'panel_configuration';
+  static const String voiceButtonKey = 'voice_button';
+  static const String voiceButtonSideKey = 'voice_button_side';
+
+  /// Engine-wide (no client scope): the engine reads it for every turn. How many
+  /// times a failing tool call is retried before the model gets an error result.
+  /// Reaching it never stops the agent; the model decides what to do next.
+  static const String toolRetryLimitKey = 'tool_retry_limit';
+  static const int defaultToolRetryLimit = 3;
+  static const int maxToolRetryLimit = 10;
+
+  /// The tool retry limit as stored on the engine (default until loaded).
+  int toolRetryLimit = defaultToolRetryLimit;
+  Object? toolRetryLimitError;
+
+  /// Engine-wide (no client scope): the custom colour themes, as
+  /// `{"themes": [...]}`. Written only by the assistant's `theme_*` tools;
+  /// the engine sends `ui.themes.changed` when it changes.
+  static const String customThemesKey = 'custom_themes';
+
+  /// Client-scoped borders switch: `Show`, `Hide`, or `Theme` (missing) to
+  /// follow the active theme. Set by the assistant's `theme_set_borders`.
+  static const String bordersKey = 'borders';
+
+  /// `colour_theme` values that select a custom theme start with this.
+  static const String customThemePrefix = AppCustomTheme.settingPrefix;
+
+  /// The themes the General settings picker lists, in order.
+  static const List<String> builtInColourThemes = <String>[
+    'Device',
+    'Default',
+    'Blue',
+    'Purple',
+    'Green',
+    'Orange',
+    'Red',
+  ];
+
+  /// The saved custom themes (empty until loaded).
+  List<AppCustomTheme> customThemes = const <AppCustomTheme>[];
 
   final EngineRepositoryProvider repositoryProvider;
   final Map<String, int> _generalUpdateVersions = <String, int>{};
@@ -86,6 +147,12 @@ final class DashboardSettingsController extends ChangeNotifier {
   bool hasLoadedGeneralSettings = false;
   bool isLoadingModels = false;
   bool isLoadingTools = false;
+
+  /// Linked accounts (Settings > Connections) and the known services to link.
+  List<ConnectionEntry> connections = const <ConnectionEntry>[];
+  List<ConnectionProvider> connectionProviders = const <ConnectionProvider>[];
+  bool isLoadingConnections = false;
+  Object? connectionsError;
   List<SkillEntry> skills = const <SkillEntry>[];
   bool isLoadingSkills = false;
   Object? skillsError;
@@ -129,6 +196,19 @@ final class DashboardSettingsController extends ChangeNotifier {
       ? DashboardSidebarPosition.right
       : DashboardSidebarPosition.left;
 
+  /// Whether the floating hold-to-talk button is switched on (mobile only;
+  /// off until the user turns it on).
+  bool get voiceButtonEnabled =>
+      generalSettings[voiceButtonKey]?.toLowerCase() == 'true';
+
+  AppFloatingSide get voiceButtonSide =>
+      generalSettings[voiceButtonSideKey]?.toLowerCase() == 'left'
+      ? AppFloatingSide.left
+      : AppFloatingSide.right;
+
+  String get voiceButtonSideValue =>
+      voiceButtonSide == AppFloatingSide.left ? 'Left' : 'Right';
+
   List<DashboardPanel> get panelOrder =>
       switch (_normalizedGeneralValue(panelConfigurationKey)) {
         'contextchatmain' => const <DashboardPanel>[
@@ -169,7 +249,67 @@ final class DashboardSettingsController extends ChangeNotifier {
     AppLightingMode.dark => 'Dark',
   };
 
+  /// The custom theme selected here (`colour_theme` is `custom:<id>`), or
+  /// null. A selected theme that was deleted (or is not loaded) is null, so
+  /// the app falls back to the Default theme.
+  AppCustomTheme? get activeCustomTheme {
+    final String? value = generalSettings[colourThemeKey];
+    if (value == null || !value.startsWith(AppCustomTheme.settingPrefix)) {
+      return null;
+    }
+    final String id = value.substring(AppCustomTheme.settingPrefix.length);
+    for (final AppCustomTheme theme in customThemes) {
+      if (theme.id == id) return theme;
+    }
+    return null;
+  }
+
+  /// The global borders switch: true shows, false hides, null follows the
+  /// active theme.
+  bool? get bordersOverride =>
+      switch (generalSettings[bordersKey]?.toLowerCase()) {
+        'show' => true,
+        'hide' => false,
+        _ => null,
+      };
+
+  /// Every theme the picker offers: built-in, then custom by name.
+  List<String> get colourThemeOptions => <String>[
+    ...builtInColourThemes,
+    for (final AppCustomTheme theme in customThemes)
+      if (!builtInColourThemes.contains(theme.name)) theme.name,
+  ];
+
+  /// Selects a picker entry: a built-in name, or a custom theme's name.
+  Future<void> selectColourTheme(String label) {
+    for (final AppCustomTheme theme in customThemes) {
+      if (theme.name == label && !builtInColourThemes.contains(label)) {
+        return updateGeneralSetting(colourThemeKey, theme.settingValue);
+      }
+    }
+    return updateGeneralSetting(colourThemeKey, label);
+  }
+
+  /// Reads the engine-wide custom themes. Keeps the current list when the
+  /// engine cannot be read.
+  Future<void> loadCustomThemes() async {
+    try {
+      final List<EngineSetting> rows = await _client
+          .getSettings(key: customThemesKey)
+          .timeout(requestTimeout);
+      String? raw;
+      for (final EngineSetting row in rows) {
+        if (row.client == null && row.tag == null) raw = row.value;
+      }
+      customThemes = AppCustomTheme.listFromSetting(raw);
+      notifyListeners();
+    } on Object catch (error) {
+      debugPrint('Could not load the custom themes: $error');
+    }
+  }
+
   String get colourThemeValue => switch (accentTheme) {
+    _ when activeCustomTheme != null => activeCustomTheme!.name,
     AppAccentTheme.device => 'Device',
     AppAccentTheme.neutral => 'Default',
     AppAccentTheme.blue => 'Blue',
@@ -235,8 +375,13 @@ final class DashboardSettingsController extends ChangeNotifier {
         unawaited(loadGeneralSettings());
       case SettingsPage.models:
         unawaited(loadModelConfigurations());
+        unawaited(loadLocalSpeech());
+        unawaited(loadMeetingNotes());
+        unawaited(loadDictationShortcut());
       case SettingsPage.tools:
         unawaited(loadTools());
+      case SettingsPage.connections:
+        unawaited(loadConnections());
       case SettingsPage.skills:
         unawaited(loadSkills());
       case SettingsPage.plugins:
@@ -292,6 +437,8 @@ final class DashboardSettingsController extends ChangeNotifier {
       hasLoadedGeneralSettings = true;
       generalError = null;
       await _flushPendingGeneral();
+      await _loadToolRetryLimit();
+      await loadCustomThemes();
     } on Object catch (error) {
       if (version == _generalLoadVersion) generalError = error;
     } finally {
@@ -365,6 +512,46 @@ final class DashboardSettingsController extends ChangeNotifier {
       }
       generalSettings = restoredSettings;
       generalError = error;
+      notifyListeners();
+    }
+  }
+
+  /// Reads the engine-wide tool retry limit. A missing or unreadable value
+  /// keeps the default, which is also what the engine uses then.
+  Future<void> _loadToolRetryLimit() async {
+    try {
+      final List<EngineSetting> rows = await _client
+          .getSettings(key: toolRetryLimitKey)
+          .timeout(requestTimeout);
+      for (final EngineSetting row in rows) {
+        if (row.client == null && row.tag == null) {
+          final int? value = int.tryParse(row.value.trim());
+          if (value != null) {
+            toolRetryLimit = value.clamp(0, maxToolRetryLimit);
+          }
+        }
+      }
+    } on Object catch (error) {
+      debugPrint('Could not load the tool retry limit: $error');
+    }
+  }
+
+  /// Saves the tool retry limit engine-wide; the next turn uses it.
+  Future<void> setToolRetryLimit(int value) async {
+    final int next = value.clamp(0, maxToolRetryLimit);
+    final int previous = toolRetryLimit;
+    toolRetryLimit = next;
+    toolRetryLimitError = null;
+    notifyListeners();
+    try {
+      await _client
+          .putSettings(<EngineSetting>[
+            EngineSetting(key: toolRetryLimitKey, value: '$next'),
+          ])
+          .timeout(requestTimeout);
+    } on Object catch (error) {
+      toolRetryLimit = previous;
+      toolRetryLimitError = error;
       notifyListeners();
     }
   }
@@ -485,6 +672,161 @@ final class DashboardSettingsController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  // --- connections ----------------------------------------------------------------------------
+
+  Future<void> loadConnections() async {
+    if (isLoadingConnections) return;
+    isLoadingConnections = true;
+    connectionsError = null;
+    notifyListeners();
+    try {
+      connections = await _client.listConnections().timeout(requestTimeout);
+      if (connectionProviders.isEmpty) {
+        // The list of known services is a convenience: the page works without it.
+        try {
+          connectionProviders = await _client
+              .listConnectionProviders()
+              .timeout(requestTimeout);
+        } on Object catch (error) {
+          debugPrint('Could not load the known connection providers: $error');
+        }
+      }
+    } on Object catch (error) {
+      connectionsError = error;
+    } finally {
+      isLoadingConnections = false;
+      notifyListeners();
+    }
+  }
+
+  /// Re-reads the connections after the engine reported a stored credential or a finished
+  /// sign-in; never skipped because a load is running, and a failure keeps the old list.
+  Future<void> refreshConnections() async {
+    try {
+      connections = await _client.listConnections().timeout(requestTimeout);
+    } on Object catch (error) {
+      connectionsError = error;
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Creates a connection; null when it failed ([connectionsError] holds the reason).
+  Future<ConnectionEntry?> createConnection(ConnectionRequest request) async {
+    connectionsError = null;
+    try {
+      final ConnectionEntry created = await _client
+          .createConnection(request)
+          .timeout(installTimeout);
+      connections = <ConnectionEntry>[...connections, created];
+      notifyListeners();
+      return created;
+    } on Object catch (error) {
+      connectionsError = error;
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<bool> deleteConnection(ConnectionEntry connection) async {
+    connectionsError = null;
+    try {
+      await _client.deleteConnection(connection.id).timeout(requestTimeout);
+      connections = <ConnectionEntry>[
+        for (final ConnectionEntry item in connections)
+          if (item.id != connection.id) item,
+      ];
+      notifyListeners();
+      return true;
+    } on Object catch (error) {
+      connectionsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> setConnectionEnabled(
+    ConnectionEntry connection, {
+    required bool enabled,
+  }) async {
+    connectionsError = null;
+    try {
+      final ConnectionEntry updated = await _client
+          .setConnectionEnabled(connection.id, enabled: enabled)
+          .timeout(requestTimeout);
+      _replaceConnection(updated);
+      return true;
+    } on Object catch (error) {
+      connectionsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Stores the typed credential on the engine (encrypted; never returned).
+  Future<bool> saveConnectionCredential(
+    ConnectionEntry connection, {
+    required String secret,
+    String? username,
+  }) async {
+    connectionsError = null;
+    try {
+      final ConnectionEntry updated = await _client
+          .setConnectionSecret(connection.id, secret: secret, username: username)
+          .timeout(requestTimeout);
+      _replaceConnection(updated);
+      return true;
+    } on Object catch (error) {
+      connectionsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Starts the browser sign-in of an OAuth connection and opens its page. The engine also shows
+  /// the sign-in card (with the paste fallback) in the chat of every connected client.
+  Future<bool> signInConnection(ConnectionEntry connection) async {
+    connectionsError = null;
+    try {
+      final ToolAuthorizeResult result = await _client
+          .signInConnection(connection.id)
+          .timeout(requestTimeout);
+      if (result.isConnected) {
+        await refreshConnections();
+        return true;
+      }
+      final Uri? uri = result.url == null ? null : Uri.tryParse(result.url!);
+      if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+        await urlLauncher(uri);
+      }
+      return true;
+    } on Object catch (error) {
+      connectionsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> signOutConnection(ConnectionEntry connection) async {
+    connectionsError = null;
+    try {
+      await _client.signOutConnection(connection.id).timeout(requestTimeout);
+      await refreshConnections();
+      return true;
+    } on Object catch (error) {
+      connectionsError = error;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void _replaceConnection(ConnectionEntry updated) {
+    connections = <ConnectionEntry>[
+      for (final ConnectionEntry item in connections)
+        if (item.id == updated.id) updated else item,
+    ];
+    notifyListeners();
   }
 
   Future<void> loadTools() async {
@@ -636,11 +978,201 @@ final class DashboardSettingsController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// The on-device speech models, or null until loaded.
+  LocalSpeechState? localSpeech;
+  bool isLoadingLocalSpeech = false;
+  Object? localSpeechError;
+  Timer? _localSpeechPoll;
+
+  /// How often download progress is read while a model is downloading.
+  static const Duration localSpeechPollInterval = Duration(seconds: 1);
+
+  Future<void> loadLocalSpeech({bool silent = false}) async {
+    if (isLoadingLocalSpeech && !silent) return;
+    _localSpeechPoll?.cancel();
+    if (!silent) {
+      isLoadingLocalSpeech = true;
+      localSpeechError = null;
+      notifyListeners();
+    }
+    try {
+      final LocalSpeechState loaded = await _client.getLocalSpeech().timeout(
+        requestTimeout,
+      );
+      if (_disposed) return;
+      localSpeech = loaded;
+      localSpeechError = null;
+    } on Object catch (error) {
+      if (_disposed) return;
+      localSpeechError = error;
+    } finally {
+      if (!_disposed) {
+        isLoadingLocalSpeech = false;
+        notifyListeners();
+        _scheduleLocalSpeechPoll();
+      }
+    }
+  }
+
+  void _scheduleLocalSpeechPoll() {
+    _localSpeechPoll?.cancel();
+    if (_disposed || localSpeech?.isBusy != true) return;
+    _localSpeechPoll = Timer(
+      localSpeechPollInterval,
+      () => unawaited(loadLocalSpeech(silent: true)),
+    );
+  }
+
+  /// Starts the engine downloading [modelId]; progress follows by polling.
+  Future<void> downloadLocalSpeech(String modelId) => _changeLocalSpeech(
+    (RestEngineClient client) => client.downloadLocalSpeech(modelId),
+  );
+
+  /// Chooses the dictation model (null for none). It does not download it.
+  Future<void> selectLocalSpeech(String? modelId) => _changeLocalSpeech(
+    (RestEngineClient client) => client.selectLocalSpeech(modelId),
+  );
+
+  /// Cancels a download or deletes a model's files.
+  Future<void> removeLocalSpeech(String modelId) => _changeLocalSpeech(
+    (RestEngineClient client) => client.removeLocalSpeech(modelId),
+  );
+
+  Future<void> _changeLocalSpeech(
+    Future<LocalSpeechState> Function(RestEngineClient client) change,
+  ) async {
+    localSpeechError = null;
+    try {
+      final LocalSpeechState updated = await change(_client)
+          .timeout(requestTimeout);
+      if (_disposed) return;
+      localSpeech = updated;
+    } on Object catch (error) {
+      if (_disposed) return;
+      localSpeechError = error;
+    }
+    notifyListeners();
+    _scheduleLocalSpeechPoll();
+    // A model was chosen, downloaded or removed: the note taker may have
+    // become usable (or not).
+    unawaited(loadMeetingNotes());
+  }
+
+  /// The meeting note taker's switch, or null until loaded.
+  MeetingNotesSettings? meetingNotes;
+  bool isSavingMeetingNotes = false;
+
+  /// Why the last load or change failed, in words for the user.
+  String? meetingNotesError;
+
+  Future<void> loadMeetingNotes() async {
+    try {
+      final MeetingNotesSettings loaded = await _client
+          .getMeetingNotesSettings()
+          .timeout(requestTimeout);
+      if (_disposed) return;
+      meetingNotes = loaded;
+      meetingNotesError = null;
+    } on Object catch (error) {
+      if (_disposed) return;
+      meetingNotesError = _meetingNotesProblem(error);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Turns the note taker on or off. The engine refuses "on" without a
+  /// usable speech-to-text model and says why; that reason is shown.
+  Future<void> setMeetingNotesEnabled(bool enabled) async {
+    if (isSavingMeetingNotes) return;
+    isSavingMeetingNotes = true;
+    meetingNotesError = null;
+    notifyListeners();
+    try {
+      meetingNotes = await _client
+          .setMeetingNotesEnabled(enabled)
+          .timeout(requestTimeout);
+    } on Object catch (error) {
+      if (_disposed) return;
+      meetingNotesError = _meetingNotesProblem(error);
+      // The engine sends the current state with a refusal; read it again.
+      unawaited(loadMeetingNotes());
+    } finally {
+      if (!_disposed) {
+        isSavingMeetingNotes = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// The system-wide dictation shortcut, or null until loaded.
+  DictationShortcutSettings? dictationShortcut;
+  bool isSavingDictationShortcut = false;
+  String? dictationShortcutError;
+
+  Future<void> loadDictationShortcut() async {
+    try {
+      final DictationShortcutSettings loaded = await _client
+          .getDictationShortcut()
+          .timeout(requestTimeout);
+      if (_disposed) return;
+      dictationShortcut = loaded;
+      dictationShortcutError = null;
+    } on Object catch (error) {
+      if (_disposed) return;
+      dictationShortcutError = _shortcutProblem(error);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setDictationShortcutEnabled(bool enabled) async {
+    if (isSavingDictationShortcut) return;
+    isSavingDictationShortcut = true;
+    dictationShortcutError = null;
+    notifyListeners();
+    try {
+      dictationShortcut = await _client
+          .setDictationShortcutEnabled(enabled)
+          .timeout(requestTimeout);
+    } on Object catch (error) {
+      if (_disposed) return;
+      dictationShortcutError = _shortcutProblem(error);
+      unawaited(loadDictationShortcut());
+    } finally {
+      if (!_disposed) {
+        isSavingDictationShortcut = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  static String _shortcutProblem(Object error) {
+    if (error is EngineApiException) {
+      final String? message = error.engineMessage;
+      if (message != null && message.trim().isNotEmpty) return message;
+      if (error.statusCode == 404 || error.statusCode == 501) {
+        return 'This engine has no system-wide shortcut. Update the engine.';
+      }
+    }
+    return 'The shortcut setting could not be loaded.';
+  }
+
+  static String _meetingNotesProblem(Object error) {
+    if (error is EngineApiException) {
+      final String? message = error.engineMessage;
+      if (message != null && message.trim().isNotEmpty) return message;
+      if (error.statusCode == 404 || error.statusCode == 501) {
+        return 'This engine has no meeting note taker. Update the engine.';
+      }
+    }
+    return 'The meeting note taker setting could not be loaded.';
+  }
+
   bool _disposed = false;
 
   @override
   void dispose() {
     _disposed = true;
+    _localSpeechPoll?.cancel();
     super.dispose();
   }
 

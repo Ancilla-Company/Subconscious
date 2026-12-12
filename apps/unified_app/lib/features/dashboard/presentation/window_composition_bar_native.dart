@@ -342,20 +342,30 @@ final class _EngineCompositionBarState extends State<EngineCompositionBar>
       return await showAppDialog<bool>(
             context: context,
             builder: (BuildContext context) => AppDialog(
-              title: "Unsaved changes couldn't be kept",
-              content: const Text(
-                'The engine did not accept the text you have not saved yet, '
-                'so it cannot be restored next time. If you quit now it is '
-                'lost.',
+              title: context.tr(
+                'dashboard.quit.unsavedTitle',
+                "Unsaved changes couldn't be kept",
+              ),
+              content: Text(
+                context.tr(
+                  'dashboard.quit.unsavedBody',
+                  'The engine did not accept the text you have not saved yet, '
+                      'so it cannot be restored next time. If you quit now it is '
+                      'lost.',
+                ),
               ),
               actions: <Widget>[
                 TextButton(
                   onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Keep editing'),
+                  child: Text(
+                    context.tr('dashboard.quit.keepEditing', 'Keep editing'),
+                  ),
                 ),
                 FilledButton(
                   onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Quit anyway'),
+                  child: Text(
+                    context.tr('dashboard.quit.quitAnyway', 'Quit anyway'),
+                  ),
                 ),
               ],
             ),
@@ -475,6 +485,10 @@ final class _EngineCompositionBarState extends State<EngineCompositionBar>
                     controller: widget.controller,
                     brightness: brightness,
                   ),
+                ChatOnlyCaptionButton(
+                  controller: widget.controller,
+                  brightness: brightness,
+                ),
                 WindowCaptionButton.minimize(
                   brightness: brightness,
                   onPressed: windowManager.minimize,

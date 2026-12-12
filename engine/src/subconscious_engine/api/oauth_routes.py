@@ -128,10 +128,15 @@ async def _oauth_row(request: Request) -> ConfiguredRow | Response:
 
 async def authorize_tool(request: Request) -> Response:
     """Start the interactive sign-in of an OAuth tool; returns as soon as the browser URL exists."""
-    broker = _broker(request)
     row = await _oauth_row(request)
     if isinstance(row, Response):
         return row
+    return await start_sign_in(request, row)
+
+
+async def start_sign_in(request: Request, row: ConfiguredRow) -> Response:
+    """Begin the sign-in of ``row``; shared with the connection routes."""
+    broker = _broker(request)
     if broker is None:
         return JSONResponse({"error": "OAuth sign-in is unavailable."}, 503)
     runtime = request.app.state.configured_tools

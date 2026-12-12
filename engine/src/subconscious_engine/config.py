@@ -53,11 +53,12 @@ class Environment(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class RemoteToolsConfig:
-    """What this node lets its hive peers run (webrtc.md section 8). Everything is off by default.
+    """What this node lets its hive peers run (webrtc.md section 8).
 
-    ``tools`` maps a built-in tool name to ``off``, ``ask`` or ``allow``; names that are
-    missing are ``off``. ``filesystem_roots`` scopes the filesystem tools: with no roots
-    they cannot be exported at all.
+    ``tools`` maps a built-in tool name to ``off``, ``ask`` or ``allow``. A tool that is not
+    listed is shared and follows the usual rules: read-only platform tools run, everything
+    else asks the owner first (see ``hive.remote_tools.default_mode``). ``filesystem_roots``
+    scopes the filesystem tools: with no roots they cannot be exported at all.
     """
 
     tools: tuple[tuple[str, str], ...] = ()

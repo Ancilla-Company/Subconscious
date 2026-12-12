@@ -33,6 +33,11 @@ abstract final class MdFlag {
 
   /// Inline HTML, which the preview does not render.
   static const int html = 1 << 15;
+
+  /// A line of a pipe table. Set on top of the other flags by the editor, not
+  /// by the tokenizer, so the table can be drawn as a grid while it is not
+  /// being edited.
+  static const int tableLine = 1 << 16;
 }
 
 /// A stretch of the source `[start, end)` that shares one style.

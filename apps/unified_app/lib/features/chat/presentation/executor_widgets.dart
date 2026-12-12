@@ -9,22 +9,37 @@ import '../engine_llm_provider.dart';
 const String _homeValue = '';
 
 /// Human readable task state for the status line.
-String taskStatusLabel(core.TaskStatus status) => switch (status) {
-  core.TaskStatus.queued => 'Queued',
-  core.TaskStatus.running => 'Running',
-  core.TaskStatus.waitingApproval => 'Waiting for approval',
-  core.TaskStatus.done => 'Done',
-  core.TaskStatus.failed => 'Failed',
-  core.TaskStatus.cancelled => 'Cancelled',
-  core.TaskStatus.interrupted => 'Interrupted',
-  core.TaskStatus.unknown => 'Unknown',
-};
+String taskStatusLabel(BuildContext context, core.TaskStatus status) =>
+    switch (status) {
+      core.TaskStatus.queued => context.tr('chat.task.queued', 'Queued'),
+      core.TaskStatus.running => context.tr('chat.task.running', 'Running'),
+      core.TaskStatus.waitingApproval => context.tr(
+        'chat.task.waitingApproval',
+        'Waiting for approval',
+      ),
+      core.TaskStatus.done => context.tr('chat.task.done', 'Done'),
+      core.TaskStatus.failed => context.tr('chat.task.failed', 'Failed'),
+      core.TaskStatus.cancelled => context.tr(
+        'chat.task.cancelled',
+        'Cancelled',
+      ),
+      core.TaskStatus.interrupted => context.tr(
+        'chat.task.interrupted',
+        'Interrupted',
+      ),
+      core.TaskStatus.unknown => context.tr('chat.task.unknown', 'Unknown'),
+    };
 
-/// Composer control: choose which node runs the next message of this thread.
+/// Composer controls for where work happens.
 ///
-/// Lists this node's engine (default) plus other active, verified, online
-/// full nodes with their platform and connection tier. The choice is stored
-/// per thread on this device only.
+/// * Run on: choose which engine node runs the next message of this thread.
+///   Lists this node's engine (default) plus other active, verified, online full
+///   nodes. The choice is stored per thread on this device only. Hidden when
+///   there is nothing to choose.
+/// * Connected clients: the clients an agent can act through on its own (the
+///   browser extension, the phone, ...). The agent picks one by using its tools,
+///   so nothing here is selectable; the list only shows what is available.
+///   Hidden when no connected client has registered tools.
 final class ExecutorPicker extends StatelessWidget {
   const ExecutorPicker({
     required this.provider,
@@ -53,82 +68,160 @@ final class ExecutorPicker extends StatelessWidget {
       listenable: Listenable.merge(<Listenable>[provider, directory]),
       builder: (BuildContext context, Widget? _) {
         final List<ExecutorOption> options = directory.options;
-        // The current choice: an engine node, a connected client, or home.
-        final String? engineSelected = provider.executorNodeId;
-        final String? clientSelected = provider.clientExecutorId;
-        final String selectedKey = clientSelected != null
-            ? 'client:$clientSelected'
-            : (engineSelected ?? _homeValue);
-        final bool hasSelection =
-            engineSelected != null || clientSelected != null;
-        // Nothing to choose from: keep the composer uncluttered.
-        if (options.length <= 1 && !hasSelection) {
-          return const SizedBox.shrink();
-        }
-        final bool known =
-            !hasSelection ||
-            options.any((ExecutorOption o) => o.selectionKey == selectedKey);
-        final String selectedName = !hasSelection
-            ? options.first.name
-            : (clientSelected != null
-                  ? (directory.clientNameOf(clientSelected) ?? clientSelected)
-                  : (directory.nameOf(engineSelected!) ?? engineSelected));
-        final Map<String, ExecutorOption> byKey = <String, ExecutorOption>{
-          for (final ExecutorOption option in options)
-            option.selectionKey: option,
-        };
-        // The picker carries its own trailing gap, so the composer row has no
-        // extra gap when the picker is hidden (SizedBox.shrink above).
-        return Padding(
-          padding: const EdgeInsets.only(right: AppSpacing.control),
-          child: AppPopupMenu<String>(
-            key: const ValueKey<String>('executor-picker'),
-            tooltip: 'Run on: $selectedName',
-            sheetTitle: 'Run on',
-            sheetBreakpoint: 600,
-            enabled: enabled && (options.length > 1 || hasSelection),
-            size: size,
-            minTouchTarget: minTouchTarget,
-            iconSize: 19,
-            icon: !hasSelection
-                ? FluentIcons.laptop_20_regular
-                : FluentIcons.phone_laptop_20_regular,
-            onSelected: (String value) =>
-                onSelected(value == _homeValue ? null : byKey[value]),
-            items: <AppMenuItem<String>>[
-              for (final ExecutorOption option in options)
-                _item(option, option.selectionKey == selectedKey),
-              if (!known)
-                _item(
-                  clientSelected != null
-                      ? ExecutorOption(
-                          nodeId: null,
-                          clientId: clientSelected,
-                          name:
-                              '${directory.clientNameOf(clientSelected) ?? clientSelected} (offline)',
-                        )
-                      : ExecutorOption(
-                          nodeId: engineSelected,
-                          name:
-                              '${directory.nameOf(engineSelected!) ?? engineSelected} (offline)',
-                        ),
-                  true,
-                ),
-            ],
-          ),
+        final String? selected = provider.executorNodeId;
+        final bool showNodes = options.length > 1 || selected != null;
+        final List<ConnectedClient> clients = directory.actingClients;
+        if (!showNodes && clients.isEmpty) return const SizedBox.shrink();
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (showNodes) _nodePicker(context, options, selected),
+            if (clients.isNotEmpty)
+              ConnectedClientsButton(
+                clients: clients,
+                size: size,
+                minTouchTarget: minTouchTarget,
+              ),
+          ],
         );
       },
     );
   }
 
+  Widget _nodePicker(
+    BuildContext context,
+    List<ExecutorOption> options,
+    String? selected,
+  ) {
+    final String selectedKey = selected ?? _homeValue;
+    final bool known =
+        selected == null ||
+        options.any((ExecutorOption o) => o.selectionKey == selectedKey);
+    final String selectedName = selected == null
+        ? options.first.name
+        : (directory.nameOf(selected) ?? selected);
+    final Map<String, ExecutorOption> byKey = <String, ExecutorOption>{
+      for (final ExecutorOption option in options) option.selectionKey: option,
+    };
+    // The picker carries its own trailing gap, so the composer row has no
+    // extra gap when it is hidden (SizedBox.shrink above).
+    return Padding(
+      padding: const EdgeInsets.only(right: AppSpacing.control),
+      child: AppPopupMenu<String>(
+        key: const ValueKey<String>('executor-picker'),
+        tooltip: context.tr(
+          'chat.executor.runOnTooltip',
+          'Run on: {name}',
+          args: <String, Object?>{'name': selectedName},
+        ),
+        sheetTitle: context.tr('chat.executor.runOn', 'Run on'),
+        sheetBreakpoint: 600,
+        enabled: enabled && (options.length > 1 || selected != null),
+        size: size,
+        minTouchTarget: minTouchTarget,
+        iconSize: 19,
+        icon: selected == null
+            ? FluentIcons.laptop_20_regular
+            : FluentIcons.phone_laptop_20_regular,
+        onSelected: (String value) =>
+            onSelected(value == _homeValue ? null : byKey[value]),
+        items: <AppMenuItem<String>>[
+          for (final ExecutorOption option in options)
+            _item(option, option.selectionKey == selectedKey),
+          if (!known)
+            _item(
+              ExecutorOption(
+                nodeId: selected,
+                name: context.tr(
+                  'chat.executor.offlineName',
+                  '{name} (offline)',
+                  args: <String, Object?>{
+                    'name': directory.nameOf(selected) ?? selected,
+                  },
+                ),
+              ),
+              true,
+            ),
+        ],
+      ),
+    );
+  }
+
   AppMenuItem<String> _item(ExecutorOption option, bool selected) =>
       AppMenuItem<String>(
-        key: ValueKey<String>('executor-${option.isHome ? 'home' : option.selectionKey}'),
+        key: ValueKey<String>(
+          'executor-${option.isHome ? 'home' : option.selectionKey}',
+        ),
         value: option.selectionKey,
         label: option.name,
         subtitle: option.subtitle.isEmpty ? null : option.subtitle,
         checked: selected,
       );
+}
+
+/// Lists the connected clients an agent can act through right now, with what it
+/// can do on each. Informational only: the agent chooses where to act by using
+/// the tools a client registered, so there is nothing to select.
+final class ConnectedClientsButton extends StatelessWidget {
+  const ConnectedClientsButton({
+    required this.clients,
+    this.size = AppIconButtonSize.compact,
+    this.minTouchTarget,
+    super.key,
+  });
+
+  final List<ConnectedClient> clients;
+  final AppIconButtonSize size;
+  final double? minTouchTarget;
+
+  static IconData _iconFor(String? type) => switch (type) {
+    'browser_extension' => FluentIcons.globe_20_regular,
+    'mobile' => FluentIcons.phone_20_regular,
+    'desktop' => FluentIcons.desktop_20_regular,
+    _ => FluentIcons.plug_connected_20_regular,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: AppSpacing.control),
+      child: AppPopupMenu<String>(
+        key: const ValueKey<String>('connected-clients'),
+        tooltip: clients.length == 1
+            ? context.tr(
+                'chat.executor.clientsOne',
+                'The agent can act through {name}',
+                args: <String, Object?>{'name': clients.single.name},
+              )
+            : context.tr(
+                'chat.executor.clientsMany',
+                'The agent can act through {n} connected clients',
+                args: <String, Object?>{'n': clients.length},
+              ),
+        sheetTitle: context.tr(
+          'chat.executor.clientsTitle',
+          'The agent can act through',
+        ),
+        sheetBreakpoint: 600,
+        size: size,
+        minTouchTarget: minTouchTarget,
+        iconSize: 19,
+        icon: FluentIcons.plug_connected_20_regular,
+        // Rows are informational: picking one does nothing.
+        onSelected: (String _) {},
+        items: <AppMenuItem<String>>[
+          for (final ConnectedClient client in clients)
+            AppMenuItem<String>(
+              key: ValueKey<String>('connected-client-${client.id}'),
+              value: client.id,
+              label: client.name,
+              subtitle: client.toolsLabel,
+              icon: _iconFor(client.type),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Task line above the composer: state, node name and a cancel button.
@@ -149,10 +242,32 @@ final class TaskStatusBar extends StatelessWidget {
         final bool failed =
             status == core.TaskStatus.failed ||
             status == core.TaskStatus.interrupted;
-        final String text = status == null
-            ? 'Last task ran on $node'
-            : '${taskStatusLabel(status)}${node == null ? '' : ' on $node'}'
-                  '${failed && provider.taskError != null ? ': ${provider.taskError}' : ''}';
+        final String statusText = status == null
+            ? context.tr(
+                'chat.task.lastRanOn',
+                'Last task ran on {node}',
+                args: <String, Object?>{'node': node},
+              )
+            : node == null
+            ? taskStatusLabel(context, status)
+            : context.tr(
+                'chat.task.statusOn',
+                '{status} on {node}',
+                args: <String, Object?>{
+                  'status': taskStatusLabel(context, status),
+                  'node': node,
+                },
+              );
+        final String text = failed && provider.taskError != null
+            ? context.tr(
+                'chat.task.withError',
+                '{text}: {error}',
+                args: <String, Object?>{
+                  'text': statusText,
+                  'error': provider.taskError,
+                },
+              )
+            : statusText;
         return Padding(
           padding: const EdgeInsets.fromLTRB(10, 2, 6, 2),
           child: Row(
@@ -180,7 +295,8 @@ final class TaskStatusBar extends StatelessWidget {
                 TextButton(
                   key: const ValueKey<String>('task-cancel'),
                   onPressed: provider.cancelActiveTask,
-                  child: const Text('Cancel'),
+                  child: Text(context.tr('chat.task.cancel', 'Cancel')),
+
                 ),
             ],
           ),

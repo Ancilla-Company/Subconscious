@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import struct
 import threading
 import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-from .embeddings import cosine_similarity
+from .catalog import KG_PREFIX, CatalogMixin
+from .scope import path_in_prefixes
 import logging
 _LOG = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     start_line INTEGER,
     end_line INTEGER,
     token_estimate INTEGER,
-    embedding BLOB,
+    embedding BLOB,  -- legacy and unused: older sidecars have it, nothing writes it any more
     created_at INTEGER NOT NULL,
     UNIQUE(document_id, ordinal),
     FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
@@ -54,18 +54,12 @@ CREATE TABLE IF NOT EXISTS metadata (
     value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS chunk_vectors (
-    chunk_id INTEGER PRIMARY KEY,
-    vector BLOB NOT NULL,
-    FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
-);
-
 CREATE TABLE IF NOT EXISTS kg_nodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     node_id TEXT NOT NULL UNIQUE,
     label TEXT,
     properties TEXT,
-    embedding BLOB,
+    embedding BLOB,  -- legacy and unused
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kg_nodes_label ON kg_nodes(label);
@@ -91,26 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_kg_edges_document ON kg_edges(document_id);
 """
 
 
-def _pack_vector(vector: Sequence[float]) -> bytes:
-    return struct.pack(f"<{len(vector)}f", *vector)
-
-
-def _unpack_vector(value: bytes | str | memoryview | None) -> list[float]:
-    if value is None:
-        return []
-    raw = value.tobytes() if isinstance(value, memoryview) else value
-    if isinstance(raw, str):
-        return [float(item) for item in json.loads(raw)]
-    if not raw:
-        return []
-    if raw[:1] in (b"[", b"{"):
-        return [float(item) for item in json.loads(raw.decode("utf-8"))]
-    if len(raw) % 4:
-        return []
-    return list(struct.unpack(f"<{len(raw) // 4}f", raw))
-
-
-class SidecarStore:
+class SidecarStore(CatalogMixin):
     """Thread-safe synchronous SQLite store; async callers should use its wrappers."""
 
     def __init__(self, root: str | Path, create: bool = True, readonly: bool = False) -> None:
@@ -141,6 +116,7 @@ class SidecarStore:
             with self._lock:
                 self._connection.executescript(_SCHEMA)
                 self._connection.commit()
+                self._apply_catalog_migrations()
 
     @classmethod
     def open_readonly(cls, root: str | Path) -> SidecarStore | None:
@@ -224,12 +200,11 @@ class SidecarStore:
         mtime: int,
         content_hash: str | None,
         chunks: Sequence[tuple[str, int | None, int | None, int | None]],
-        vectors: Sequence[Sequence[float]],
         *,
         status: str = "indexed",
         error: str | None = None,
     ) -> tuple[int, list[int]]:
-        """Atomically write a parent document before its chunks and vectors."""
+        """Atomically write a parent document and its chunks."""
         now = int(time.time())
         normalized_chunks: list[tuple[str, int | None, int | None, int | None]] = []
         for chunk in chunks:
@@ -271,32 +246,15 @@ class SidecarStore:
             for ordinal, (content, start_line, end_line, token_estimate) in enumerate(
                 normalized_chunks
             ):
-                vector = vectors[ordinal] if ordinal < len(vectors) else ()
-                packed = _pack_vector(vector) if vector else None
                 cursor = self._connection.execute(
                     "INSERT INTO chunks "
                     "(document_id, ordinal, content, start_line, end_line, token_estimate, "
-                    "embedding, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        document_id,
-                        ordinal,
-                        content,
-                        start_line,
-                        end_line,
-                        token_estimate,
-                        packed,
-                        now,
-                    ),
+                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (document_id, ordinal, content, start_line, end_line, token_estimate, now),
                 )
                 if cursor.lastrowid is None:
                     raise sqlite3.IntegrityError("chunk insert did not return an id")
-                chunk_id = int(cursor.lastrowid)
-                chunk_ids.append(chunk_id)
-                if packed is not None:
-                    self._connection.execute(
-                        "INSERT INTO chunk_vectors (chunk_id, vector) VALUES (?, ?)",
-                        (chunk_id, packed),
-                    )
+                chunk_ids.append(int(cursor.lastrowid))
         return document_id, chunk_ids
 
     def upsert_document(
@@ -337,29 +295,17 @@ class SidecarStore:
         start_line: int | None = None,
         end_line: int | None = None,
         token_estimate: int | None = None,
-        embedding: Sequence[float] | None = None,
     ) -> int:
-        packed = _pack_vector(embedding) if embedding else None
         now = int(time.time())
         with self._lock, self._connection:
             self._connection.execute(
                 "INSERT INTO chunks "
                 "(document_id, ordinal, content, start_line, end_line, token_estimate, "
-                "embedding, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(document_id, ordinal) DO UPDATE SET content=excluded.content, "
                 "start_line=excluded.start_line, end_line=excluded.end_line, "
-                "token_estimate=excluded.token_estimate, embedding=excluded.embedding, "
-                "created_at=excluded.created_at",
-                (
-                    document_id,
-                    ordinal,
-                    content,
-                    start_line,
-                    end_line,
-                    token_estimate,
-                    packed,
-                    now,
-                ),
+                "token_estimate=excluded.token_estimate, created_at=excluded.created_at",
+                (document_id, ordinal, content, start_line, end_line, token_estimate, now),
             )
             row = self._connection.execute(
                 "SELECT id FROM chunks WHERE document_id=? AND ordinal=?",
@@ -367,16 +313,7 @@ class SidecarStore:
             ).fetchone()
             if row is None:
                 raise sqlite3.IntegrityError("chunk upsert did not return an id")
-            chunk_id = int(row["id"])
-            if packed is None:
-                self._connection.execute("DELETE FROM chunk_vectors WHERE chunk_id=?", (chunk_id,))
-            else:
-                self._connection.execute(
-                    "INSERT INTO chunk_vectors (chunk_id, vector) VALUES (?, ?) "
-                    "ON CONFLICT(chunk_id) DO UPDATE SET vector=excluded.vector",
-                    (chunk_id, packed),
-                )
-        return chunk_id
+        return int(row["id"])
 
     def get_chunks(self, document_id: int) -> list[dict[str, Any]]:
         with self._lock:
@@ -401,135 +338,20 @@ class SidecarStore:
             )
         return len(stale_ids)
 
-    @staticmethod
-    def _result(row: sqlite3.Row, score: float) -> dict[str, Any]:
-        result = {
-            "chunk_id": int(row["chunk_id"]),
-            "document_id": int(row["document_id"]),
-            "path": row["path"],
-            "document_path": row["path"],
-            "ordinal": int(row["ordinal"]),
-            "content": row["content"],
-            "start_line": row["start_line"],
-            "end_line": row["end_line"],
-            "token_estimate": row["token_estimate"],
-            "status": row["status"],
-            "score": float(score),
-            "result_type": "chunk",
-        }
-        if row["status"] == "metadata_only":
-            result["sensitive"] = True
-            result["metadata_only"] = True
-        return result
-
-    def keyword_search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        terms = list(dict.fromkeys(term for term in query.casefold().split() if term))
-        if not terms or limit <= 0:
-            return []
-        def escaped(term: str) -> str:
-            return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        predicates = " OR ".join("LOWER(c.content) LIKE ? ESCAPE '\\'" for _ in terms)
-        parameters: list[Any] = [f"%{escaped(term)}%" for term in terms]
-        parameters.append(max(limit * 8, 50))
-        sql = (
-            "SELECT c.id AS chunk_id, c.document_id, c.ordinal, c.content, c.start_line, "
-            "c.end_line, c.token_estimate, d.path, d.status FROM chunks c "
-            "JOIN documents d ON d.id=c.document_id WHERE "
-            + predicates
-            + " ORDER BY c.id LIMIT ?"
-        )
-        with self._lock:
-            rows = self._connection.execute(sql, parameters).fetchall()
-        scored: list[dict[str, Any]] = []
-        phrase = query.casefold().strip()
-        for row in rows:
-            content = str(row["content"]).casefold()
-            coverage = sum(term in content for term in terms) / len(terms)
-            frequency = sum(content.count(term) for term in terms)
-            score = coverage + min(frequency, 10) / 100.0
-            if phrase and phrase in content:
-                score += 0.25
-            scored.append(self._result(row, score))
-        scored.sort(key=lambda item: (-item["score"], item["path"], item["ordinal"]))
-        return scored[:limit]
-
-    search_keyword = keyword_search
-
-    def vector_search(
-        self,
-        query_vector: Sequence[float],
-        limit: int = 20,
-        min_similarity: float = 0.0,
-    ) -> list[dict[str, Any]]:
-        if not query_vector or limit <= 0:
-            return []
-        with self._lock:
-            rows = self._connection.execute(
-                "SELECT c.id AS chunk_id, c.document_id, c.ordinal, c.content, c.start_line, "
-                "c.end_line, c.token_estimate, d.path, d.status, v.vector FROM chunk_vectors v "
-                "JOIN chunks c ON c.id=v.chunk_id JOIN documents d ON d.id=c.document_id"
-            ).fetchall()
-        results: list[dict[str, Any]] = []
-        for row in rows:
-            score = cosine_similarity(query_vector, _unpack_vector(row["vector"]))
-            if score >= min_similarity:
-                results.append(self._result(row, score))
-        results.sort(key=lambda item: (-item["score"], item["path"], item["ordinal"]))
-        return results[:limit]
-
-    search_vector = vector_search
-
-    def hybrid_search(
-        self,
-        query: str,
-        query_vector: Sequence[float],
-        limit: int = 20,
-        rrf_k: int = 60,
-        min_similarity: float = 0.0,
-    ) -> list[dict[str, Any]]:
-        """Fuse independent keyword/vector rankings with reciprocal-rank fusion."""
-        if limit <= 0 or rrf_k < 0:
-            return []
-        keyword = self.keyword_search(query, limit * 2)
-        vector = self.vector_search(query_vector, limit * 2, min_similarity)
-        fused: dict[int, dict[str, Any]] = {}
-        for source, score_name in ((keyword, "keyword_score"), (vector, "vector_score")):
-            for rank, result in enumerate(source, start=1):
-                chunk_id = int(result["chunk_id"])
-                current = fused.setdefault(
-                    chunk_id,
-                    {
-                        **result,
-                        "score": 0.0,
-                        "keyword_score": 0.0,
-                        "vector_score": 0.0,
-                    },
-                )
-                current["score"] += 1.0 / (rrf_k + rank)
-                current[score_name] = result["score"]
-        results = list(fused.values())
-        results.sort(key=lambda item: (-item["score"], item["path"], item["ordinal"]))
-        return results[:limit]
-
-    search_hybrid = hybrid_search
-
     def upsert_node(
         self,
         node_id: str,
         label: str | None = None,
         properties: dict[str, Any] | str | None = None,
-        embedding: Sequence[float] | None = None,
     ) -> int:
         props = properties if isinstance(properties, str) else json.dumps(properties or {})
-        packed = _pack_vector(embedding) if embedding else None
         now = int(time.time())
         with self._lock, self._connection:
             self._connection.execute(
-                "INSERT INTO kg_nodes (node_id, label, properties, embedding, created_at) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET "
-                "label=excluded.label, properties=excluded.properties, "
-                "embedding=excluded.embedding",
-                (node_id, label, props, packed, now),
+                "INSERT INTO kg_nodes (node_id, label, properties, created_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET "
+                "label=excluded.label, properties=excluded.properties",
+                (node_id, label, props, now),
             )
             row = self._connection.execute(
                 "SELECT id FROM kg_nodes WHERE node_id=?", (node_id,)
@@ -567,23 +389,38 @@ class SidecarStore:
             )
         return int(cursor.lastrowid or 0)
 
+    @staticmethod
+    def _node_visible(node_id: str, prefixes: tuple[str, ...] | None) -> bool:
+        """Scope check for a graph node. Under a restricted scope only ``fs:<path>`` nodes
+        inside an allowed prefix are visible; nodes with no filesystem provenance are not."""
+        if prefixes is None:
+            return True
+        if not node_id.startswith(KG_PREFIX):
+            return False
+        return path_in_prefixes(node_id[len(KG_PREFIX):], prefixes)
+
     def graph_search(
         self,
         query: str,
         depth: int = 2,
         limit: int = 20,
+        prefixes: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
+        """Search graph nodes. ``prefixes`` restricts seeds, traversal and returned edges to
+        the induced subgraph of authorized nodes (``None`` = unrestricted, ``()`` = nothing)."""
         query = query.strip()
-        if not query or limit <= 0:
+        if not query or limit <= 0 or prefixes == ():
             return []
         like = f"%{query}%"
         with self._lock:
-            seeds = self._connection.execute(
+            seed_rows = self._connection.execute(
                 "SELECT id, node_id, label, properties FROM kg_nodes "
                 "WHERE node_id LIKE ? OR label LIKE ? OR properties LIKE ? "
-                "ORDER BY node_id LIMIT ?",
-                (like, like, like, limit),
+                "ORDER BY node_id" + ("" if prefixes is not None else " LIMIT ?"),
+                (like, like, like) if prefixes is not None else (like, like, like, limit),
             ).fetchall()
+            seeds = [row for row in seed_rows
+                     if self._node_visible(str(row["node_id"]), prefixes)][:limit]
             if not seeds:
                 return []
             discovered = {str(row["node_id"]) for row in seeds}
@@ -603,6 +440,9 @@ class SidecarStore:
                 next_frontier: set[str] = set()
                 known_edge_ids = {edge["id"] for edge in edges}
                 for row in edge_rows:
+                    if not (self._node_visible(str(row["from_node_id"]), prefixes)
+                            and self._node_visible(str(row["to_node_id"]), prefixes)):
+                        continue  # never traverse to, or reveal, a forbidden node
                     edge = dict(row)
                     if edge["id"] not in known_edge_ids:
                         edges.append(edge)
@@ -642,7 +482,7 @@ class SidecarStore:
     def stats(self) -> dict[str, int]:
         with self._lock:
             counts = {}
-            for table in ("documents", "chunks", "chunk_vectors", "kg_nodes", "kg_edges"):
+            for table in ("documents", "chunks", "tree_nodes", "kg_nodes", "kg_edges"):
                 counts[table] = int(
                     self._connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 )
@@ -652,20 +492,3 @@ class SidecarStore:
         import asyncio
 
         return await asyncio.to_thread(self.replace_document, *args, **kwargs)
-
-    async def keyword_search_async(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        import asyncio
-
-        return await asyncio.to_thread(self.keyword_search, query, limit)
-
-    async def vector_search_async(
-        self,
-        query_vector: Sequence[float],
-        limit: int = 20,
-        min_similarity: float = 0.0,
-    ) -> list[dict[str, Any]]:
-        import asyncio
-
-        return await asyncio.to_thread(
-            self.vector_search, query_vector, limit, min_similarity
-        )

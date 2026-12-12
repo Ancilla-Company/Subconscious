@@ -882,10 +882,7 @@ class HiveService:
         registry = getattr(getattr(self.app, "state", None), "client_registry", None)
         if registry is None:
             return []
-        return [
-            {"id": info.client_id, "name": info.display_name, "type": info.type}
-            for info in registry.local_clients()
-        ]
+        return registry.local_summaries()
 
     def snapshot(self) -> dict[str, Any]:
         directory, identity, peers = self.directory, self.identity, self.peers

@@ -13,10 +13,14 @@ import '../../editor/presentation/markdown/markdown_preview.dart';
 import '../../editor/presentation/markdown/streaming_markdown.dart';
 import '../../hive/executor_selection.dart';
 import '../../tools/presentation/tool_policy_list.dart';
+import '../../voice/dictation_shortcut.dart';
+import '../../voice/earcons.dart';
 import '../../voice/voice_controller.dart';
 import '../attachment_policy.dart';
+import '../clipboard_image.dart';
 import '../input_mode_visuals.dart';
 import '../engine_llm_provider.dart';
+import 'chat_search_bar.dart';
 import 'executor_widgets.dart';
 import 'tool_activity_tile.dart';
 
@@ -70,6 +74,12 @@ final class EngineChatPanel extends StatefulWidget {
     this.onOAuthPaste,
     this.onOAuthCancel,
     this.oauthError,
+    this.credential,
+    this.credentialLogo,
+    this.onCredentialSubmit,
+    this.onCredentialCancel,
+    this.credentialError,
+    this.isSubmittingCredential = false,
     this.title,
     this.draftToolsConfig,
     this.executors,
@@ -78,8 +88,20 @@ final class EngineChatPanel extends StatefulWidget {
     this.threadsListBuilder,
     this.threadsListVisible = false,
     this.onToggleThreadsList,
+    this.voiceControllerFactory,
+    this.onShowToolChanges,
     super.key,
   });
+
+  /// Opens the file a tool call edited and shows that call's recorded change
+  /// in the editor; false when it cannot (see [ToolActivityTile]).
+  final Future<bool> Function(FileChange change)? onShowToolChanges;
+
+  /// Builds the panel's voice controller; tests pass one with a fake
+  /// microphone. Null uses the real microphone and speaker.
+  @visibleForTesting
+  final VoiceController Function(EngineRepository Function() repository)?
+  voiceControllerFactory;
 
   /// Builds the thread list given the edge inset to line its header, search
   /// field and list up with this panel's own header, rather than this panel
@@ -142,6 +164,15 @@ final class EngineChatPanel extends StatefulWidget {
   final ValueChanged<String>? onOAuthPaste;
   final VoidCallback? onOAuthCancel;
   final String? oauthError;
+
+  /// A credential form the assistant asked for (an API key, token or password). The value goes
+  /// to the engine over REST through [onCredentialSubmit] and is never sent as a chat message.
+  final CredentialRequest? credential;
+  final ImageProvider? credentialLogo;
+  final void Function(String secret, String? username)? onCredentialSubmit;
+  final VoidCallback? onCredentialCancel;
+  final String? credentialError;
+  final bool isSubmittingCredential;
   final String? title;
   final String? draftToolsConfig;
 
@@ -149,11 +180,50 @@ final class EngineChatPanel extends StatefulWidget {
   State<EngineChatPanel> createState() => _EngineChatPanelState();
 }
 
-final class _EngineChatPanelState extends State<EngineChatPanel> {
+final class _EngineChatPanelState extends State<EngineChatPanel>
+    implements DictationShortcutTarget {
+  // ---- the dictation shortcut (desktop: Ctrl+Shift+Space) -----------------
+
+  @override
+  bool get canStartDictation =>
+      mounted &&
+      widget.isComposerEnabled &&
+      _voice.canDictate &&
+      _voice.realtime == RealtimeState.off &&
+      _voice.dictation == DictationState.idle &&
+      _voiceStart == null;
+
+  @override
+  bool get isDictating =>
+      _voice.dictation == DictationState.recording || _voiceStart != null;
+
+  @override
+  void startDictation() => _startVoiceMessage();
+
+  @override
+  void finishDictation() => unawaited(_sendVoiceMessage());
+
   late final TextEditingController _composer;
   late final VoiceController _voice;
   final FocusNode _composerFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
+
+  /// Splits the conversation into two slivers around this entry, so older
+  /// pages loaded above it grow upward without moving what is on screen. It
+  /// is the first stored message shown when the thread opened (or the search
+  /// hit that was opened).
+  final Key _centerKey = UniqueKey();
+  String? _anchorId;
+
+  /// Whether the view follows the newest message. True while the user is at
+  /// the bottom; scrolling up (wheel, drag, scrollbar) turns it off so a
+  /// reply that is still streaming never pulls the user back, and reaching
+  /// the bottom again (or the jump button) turns it back on.
+  bool _stickToBottom = true;
+  bool _autoScrolling = false;
+  final ValueNotifier<bool> _atBottom = ValueNotifier<bool>(true);
+  bool _wasOverlay = false;
+  bool _searchOpen = false;
   List<ModelInfo> _models = const <ModelInfo>[];
   List<WorkspaceFileMatch> _fileSuggestions = const <WorkspaceFileMatch>[];
   List<ChatAttachment> _attachments = const <ChatAttachment>[];
@@ -181,11 +251,19 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     super.initState();
     _composer = _ComposerTextController()..addListener(_onComposerChanged);
     unawaited(_loadMediaLimits());
-    _voice = VoiceController(repository: () => widget.provider.engine)
+    final VoiceController Function(EngineRepository Function()) makeVoice =
+        widget.voiceControllerFactory ??
+        (EngineRepository Function() repository) => VoiceController(
+          repository: repository,
+          // A rising sound when dictation starts, a falling one when it stops.
+          earcons: ToneEarcons(),
+        );
+    _voice = makeVoice(() => widget.provider.engine)
       ..onError = (String message) {
         if (mounted) _showErrorToast(context, message);
       }
       ..addListener(_onVoiceChanged);
+    DictationShortcut.register(this);
     _workspaceDefaultModelId = _normalizedModelId(
       widget.workspace?.defaultModelId,
     );
@@ -205,7 +283,14 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       widget.provider.lastError = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted)
-          _showErrorToast(context, "Couldn't send the message: $missed");
+          _showErrorToast(
+            context,
+            context.tr(
+              'chat.error.send',
+              "Couldn't send the message: {error}",
+              args: <String, Object?>{'error': missed},
+            ),
+          );
       });
     }
   }
@@ -227,13 +312,12 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     }());
   }
 
-  /// A stored selection is a client ("client:<id>") or an engine node id.
+  /// A stored selection is an engine node id. Older versions also stored a
+  /// connected client (a `client:` prefix); clients are no longer chosen, so those
+  /// are ignored.
   void _applyStoredExecutor(EngineLlmProvider provider, String stored) {
-    if (stored.startsWith('client:')) {
-      provider.selectClientExecutor(stored.substring('client:'.length));
-    } else {
-      provider.selectExecutor(stored);
-    }
+    if (stored.startsWith('client:')) return;
+    provider.selectExecutor(stored);
   }
 
   void _selectExecutor(ExecutorOption? option) {
@@ -241,18 +325,17 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     final EngineLlmProvider provider = widget.provider;
     if (option == null || option.isHome) {
       provider.selectExecutor(null);
-      provider.selectClientExecutor(null);
-    } else if (option.isClient) {
-      provider.selectClientExecutor(option.clientId);
     } else {
       provider.selectExecutor(option.nodeId);
     }
     final String? thread = provider.threadUuid;
     if (directory != null && thread != null) {
-      unawaited(directory.saveSelection(
-        thread,
-        option == null || option.isHome ? null : option.selectionKey,
-      ));
+      unawaited(
+        directory.saveSelection(
+          thread,
+          option == null || option.isHome ? null : option.selectionKey,
+        ),
+      );
     }
   }
 
@@ -295,7 +378,11 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       _isUpdatingModel = false;
       if (widget.isComposerEnabled) unawaited(_loadModels());
       _bindExecutors();
-      _scheduleScrollToBottom();
+      // A different thread: its own anchor, and open at the newest message.
+      _anchorId = null;
+      _searchOpen = false;
+      _jumpToAnchor = false;
+      _scheduleScrollToBottom(force: true);
       return;
     }
     if (!oldWidget.isComposerEnabled && widget.isComposerEnabled) {
@@ -312,7 +399,14 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       _voice.models = loaded;
     } on Object catch (error) {
       if (!mounted || version != _modelLoadVersion) return;
-      _showErrorToast(context, "Couldn't load models: $error");
+      _showErrorToast(
+        context,
+        context.tr(
+          'chat.error.loadModels',
+          "Couldn't load models: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     }
   }
 
@@ -366,7 +460,14 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         return;
       }
       provider.selectModel(previousModelId);
-      _showErrorToast(context, "Couldn't update the model: $error");
+      _showErrorToast(
+        context,
+        context.tr(
+          'chat.error.updateModel',
+          "Couldn't update the model: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     } finally {
       if (mounted && version == _modelUpdateVersion) {
         setState(() => _isUpdatingModel = false);
@@ -378,23 +479,50 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     if (mounted) setState(() {});
   }
 
-  /// Records a prompt, then appends its transcript to the composer.
-  Future<void> _toggleDictation() async {
+  /// The microphone opening for a voice message. Starting can wait on a
+  /// permission prompt, so a quick press-and-release waits for it before
+  /// stopping instead of leaving the microphone running.
+  Future<void>? _voiceStart;
+
+  /// Starts recording a voice message.
+  void _startVoiceMessage() {
+    if (_voice.dictation != DictationState.idle || _voiceStart != null) return;
+    _voiceStart = _voice.startDictation().whenComplete(
+      () => _voiceStart = null,
+    );
+  }
+
+  /// Stops recording, transcribes it and sends the transcript as the message.
+  /// Anything already typed in the composer goes first, so nothing is lost.
+  Future<void> _sendVoiceMessage() async {
+    await _voiceStart;
+    final String? text = await _voice.finishDictation();
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    final String typed = _composer.text.trimRight();
+    final String message = typed.isEmpty
+        ? text.trim()
+        : '$typed ${text.trim()}';
+    _composer.value = TextEditingValue(
+      text: message,
+      selection: TextSelection.collapsed(offset: message.length),
+    );
+    await _send();
+  }
+
+  /// A tap on the microphone: the first starts recording, the next sends it.
+  Future<void> _toggleVoiceMessage() async {
     if (_voice.dictation == DictationState.recording) {
-      final String? text = await _voice.finishDictation();
-      if (text == null || text.trim().isEmpty || !mounted) return;
-      final String current = _composer.text;
-      final String joined = current.isEmpty || current.endsWith(' ')
-          ? '$current${text.trim()}'
-          : '$current ${text.trim()}';
-      _composer.value = TextEditingValue(
-        text: joined,
-        selection: TextSelection.collapsed(offset: joined.length),
-      );
-      _composerFocusNode.requestFocus();
+      await _sendVoiceMessage();
     } else {
-      await _voice.startDictation();
+      _startVoiceMessage();
     }
+  }
+
+  /// A hold that ended without a release on the button (dragged away, or the
+  /// gesture was taken over): the recording is dropped, not sent.
+  Future<void> _cancelVoiceMessage() async {
+    await _voiceStart;
+    await _voice.cancelDictation();
   }
 
   /// Starts or ends a realtime voice conversation in this thread.
@@ -409,18 +537,36 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         final MaterializeThreadDraftCallback? materialize =
             widget.onMaterializeThreadDraft;
         if (materialize == null) {
-          throw StateError('The draft thread cannot be created.');
+          throw StateError(
+            trs(
+              'chat.error.draftThread',
+              'The draft thread cannot be created.',
+            ),
+          );
         }
         provider = await materialize('Voice conversation');
       }
       final String? thread = provider.threadUuid;
-      if (thread == null) throw StateError('The thread is not ready.');
+      if (thread == null) {
+        throw StateError(
+          trs('chat.error.threadNotReady', 'The thread is not ready.'),
+        );
+      }
       await _voice.startRealtime(
         threadUuid: thread,
         agentModelId: provider.modelId,
       );
     } on Object catch (error) {
-      if (mounted) _showErrorToast(context, "Couldn't start voice: $error");
+      if (mounted) {
+        _showErrorToast(
+          context,
+          context.tr(
+            'chat.error.startVoice',
+            "Couldn't start voice: {error}",
+            args: <String, Object?>{'error': error},
+          ),
+        );
+      }
     }
   }
 
@@ -429,15 +575,260 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     _scheduleScrollToBottom();
   }
 
-  void _scheduleScrollToBottom() {
+  /// Follows the newest message after the next frame, but only while the user
+  /// has not scrolled away from the bottom; [force] (the user sent something,
+  /// a thread opened) follows regardless. It jumps rather than animates, so a
+  /// scroll by the user is never fought by a running animation.
+  void _scheduleScrollToBottom({bool force = false}) {
+    if (force) _setStick(true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-      );
+      if (_stickToBottom) _jumpToBottom();
+      _loadOlderIfNearTop();
     });
+  }
+
+  void _jumpToBottom() {
+    final ScrollPosition position = _scrollController.position;
+    _autoScrolling = true;
+    try {
+      // Lazily built items make the extent an estimate; a second jump after
+      // the layout settles lands on the real end.
+      position.jumpTo(position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients || !_stickToBottom) {
+          return;
+        }
+        final ScrollPosition settled = _scrollController.position;
+        if (settled.pixels != settled.maxScrollExtent) {
+          _autoScrolling = true;
+          try {
+            settled.jumpTo(settled.maxScrollExtent);
+          } finally {
+            _autoScrolling = false;
+          }
+        }
+      });
+    } finally {
+      _autoScrolling = false;
+    }
+  }
+
+  void _setStick(bool value) {
+    _stickToBottom = value;
+    if (_atBottom.value == value) return;
+    // Not during layout: a scroll notification can arrive from it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _atBottom.value = _stickToBottom;
+    });
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    if (notification.depth != 0 || _autoScrolling) return false;
+    final ScrollMetrics metrics = notification.metrics;
+    // Only the user's own scrolling changes whether the view follows.
+    if (notification is ScrollUpdateNotification ||
+        notification is ScrollEndNotification ||
+        notification is UserScrollNotification) {
+      _setStick(metrics.maxScrollExtent - metrics.pixels < 48);
+    }
+    if (metrics.pixels - metrics.minScrollExtent < 800) {
+      _loadOlderIfNearTop();
+    }
+    return false;
+  }
+
+  /// Loads the next older page when the top of what is loaded is in view.
+  void _loadOlderIfNearTop() {
+    final EngineLlmProvider provider = widget.provider;
+    if (!provider.hasOlder || provider.isLoadingOlder) return;
+    if (!_scrollController.hasClients) return;
+    final ScrollPosition position = _scrollController.position;
+    if (position.pixels - position.minScrollExtent < 800) {
+      unawaited(provider.loadOlder());
+    }
+  }
+
+  void _toggleSearch() => setState(() {
+    _searchOpen = !_searchOpen;
+    _highlightId = null;
+    if (_searchOpen) _showThreadSettings = false;
+  });
+
+  /// The search match being shown; its message is tinted.
+  String? _highlightId;
+
+  /// Scrolls to a search match, loading it first when it is not on screen.
+  /// The search bar stays open over the chat for the next match.
+  Future<void> _showSearchHit(ChatMessage hit) async {
+    final EngineLlmProvider provider = widget.provider;
+    final bool loaded = await provider.loadAround(hit.uuid);
+    if (!mounted || !identical(provider, widget.provider)) return;
+    if (!loaded) {
+      _showErrorToast(
+        context,
+        context.tr('chat.error.openMessage', "Couldn't open that message."),
+      );
+      return;
+    }
+    setState(() {
+      _anchorId = hit.uuid;
+      _highlightId = hit.uuid;
+      _jumpToAnchor = true;
+    });
+    _setStick(false);
+  }
+
+  /// Set while the next conversation build should start at [_anchorId].
+  bool _jumpToAnchor = false;
+
+  Widget _conversation(
+    List<EngineChatMessage> messages,
+    double horizontalPadding,
+  ) {
+    int split = _anchorId == null
+        ? -1
+        : messages.indexWhere((EngineChatMessage m) => m.serverId == _anchorId);
+    if (split < 0) {
+      // First build of this thread, or the anchor is no longer loaded.
+      _anchorId = messages.first.serverId;
+      split = 0;
+    }
+    if (_jumpToAnchor) {
+      _jumpToAnchor = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        _autoScrolling = true;
+        try {
+          // The anchor starts the second sliver, which is scroll offset 0.
+          _scrollController.position.jumpTo(0);
+        } finally {
+          _autoScrolling = false;
+        }
+      });
+    }
+
+    Widget item(int index) {
+      final EngineChatMessage message = messages[index];
+      final ToolCallInfo? toolCall = message.toolCall;
+      if (toolCall != null) {
+        // Tool calls, approvals and sub-agent work are records, not replies:
+        // a collapsed card.
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: ToolActivityTile(
+            call: toolCall,
+            onShowChanges: widget.onShowToolChanges,
+          ),
+        );
+      }
+      // One reply can be several text parts with tool cards between them; only
+      // its last part carries the timestamp, copy and read-aloud controls,
+      // which act on the whole reply.
+      final AssistantReplyPart part = assistantReplyPart(messages, index);
+      final Widget bubble = _MessageBubble(
+        message: message,
+        showFooter: part.isLast,
+        replyText: part.replyText,
+        timestamp: widget.provider.timestampFor(message),
+        authorAgentName: message.authorAgentUuid == null
+            ? null
+            : _agentNameOf(message.authorAgentUuid!),
+        hasAuthorAgent: message.authorAgentUuid != null,
+        minTouchTarget: widget.minTouchTarget,
+        onSpeak:
+            _voice.canSpeak &&
+                message.origin == EngineChatMessageOrigin.assistant
+            ? () => unawaited(_voice.toggleSpeak(message, part.replyText))
+            : null,
+        isSpeaking: _voice.speakingKey == message,
+        streaming: widget.provider.isStreaming(message),
+      );
+      if (_highlightId == null || message.serverId != _highlightId) {
+        return bubble;
+      }
+      // The search match being shown.
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: Theme.of(
+            context,
+          ).colorScheme.primary.withValues(alpha: 0.12),
+          borderRadius: AppRadii.standard,
+        ),
+        child: bubble,
+      );
+    }
+
+    final double side = horizontalPadding + 14;
+    final int anchorIndex = split;
+    return Stack(
+      children: <Widget>[
+        Scrollbar(
+          controller: _scrollController,
+          child: SelectionArea(
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              // Two lists meet at the anchor: older pages are laid out
+              // upward from it, so loading them never shifts what is shown.
+              child: CustomScrollView(
+                controller: _scrollController,
+                center: _centerKey,
+                // Building further ahead keeps the scroll extent (and so the
+                // scrollbar thumb) from changing shape as items come into view.
+                cacheExtent: 2500,
+                slivers: <Widget>[
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(side, 14, side, 0),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (BuildContext context, int i) =>
+                            item(anchorIndex - 1 - i),
+                        childCount: anchorIndex,
+                      ),
+                    ),
+                  ),
+                  SliverPadding(
+                    key: _centerKey,
+                    padding: EdgeInsets.fromLTRB(
+                      side,
+                      anchorIndex == 0 ? 14 : 0,
+                      side,
+                      10,
+                    ),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (BuildContext context, int i) => item(anchorIndex + i),
+                        childCount: messages.length - anchorIndex,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: side,
+          bottom: 12,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _atBottom,
+            builder: (BuildContext context, bool atBottom, Widget? child) =>
+                atBottom ? const SizedBox.shrink() : child!,
+            child: Material(
+              elevation: 3,
+              shape: const CircleBorder(),
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              child: AppIconButton(
+                tooltip: context.tr('chat.jumpToLatest', 'Jump to latest'),
+                icon: FluentIcons.arrow_down_20_regular,
+                minTouchTarget: widget.minTouchTarget,
+                onPressed: () => _scheduleScrollToBottom(force: true),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   List<ChatFileReference> get _activeComposerReferences {
@@ -640,8 +1031,12 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
           inlineBytesSoFar + bytes.length <= 4 * MediaLimits.inlineFileBytes;
       if (!fits) {
         throw StateError(
-          '$name could not be stored by the engine ($error), and it is too '
-          'large to send inside the message.',
+          trs(
+            'chat.attach.notStored',
+            '{name} could not be stored by the engine ({error}), and it is '
+                'too large to send inside the message.',
+            args: <String, Object?>{'name': name, 'error': error},
+          ),
         );
       }
       debugPrint('Sending $name inside the message: $error');
@@ -683,17 +1078,27 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         }
         if (next.length >= _limits.maxAttachments) {
           throw StateError(
-            'A message can contain at most ${_limits.maxAttachments} '
-            'attachments.',
+            trs(
+              'chat.attach.tooMany',
+              'A message can contain at most {max} attachments.',
+              args: <String, Object?>{'max': _limits.maxAttachments},
+            ),
           );
         }
         final int length = await file.length();
         final int limit = _limits.limitFor(mediaType);
         if (length > limit) {
           refused.add(
-            '${file.name} is ${formatByteSize(length)}, over the '
-            '${formatByteSize(limit)} limit for ${MediaLimits.kindOf(mediaType)} '
-            'files.',
+            trs(
+              'chat.attach.tooLarge',
+              '{name} is {size}, over the {limit} limit for {kind} files.',
+              args: <String, Object?>{
+                'name': file.name,
+                'size': formatByteSize(length),
+                'limit': formatByteSize(limit),
+                'kind': MediaLimits.kindOf(mediaType),
+              },
+            ),
           );
           continue;
         }
@@ -717,7 +1122,14 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       }
     } on Object catch (error) {
       if (mounted) {
-        _showErrorToast(context, "Couldn't attach the selected files: $error");
+        _showErrorToast(
+          context,
+          context.tr(
+            'chat.error.attachFiles',
+            "Couldn't attach the selected files: {error}",
+            args: <String, Object?>{'error': error},
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isAttaching = false);
@@ -749,8 +1161,11 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       }
       if (_attachments.length >= _limits.maxAttachments) {
         throw StateError(
-          'A message can contain at most ${_limits.maxAttachments} '
-          'attachments.',
+          trs(
+            'chat.attach.tooMany',
+            'A message can contain at most {max} attachments.',
+            args: <String, Object?>{'max': _limits.maxAttachments},
+          ),
         );
       }
       final int limit = _limits.limitFor(mediaType);
@@ -758,9 +1173,16 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         if (mounted) {
           _showErrorToast(
             context,
-            'The pasted image is ${formatByteSize(bytes.length)}, over the '
-            '${formatByteSize(limit)} limit for '
-            '${MediaLimits.kindOf(mediaType)} files.',
+            context.tr(
+              'chat.attach.pastedTooLarge',
+              'The pasted image is {size}, over the {limit} limit for {kind} '
+                  'files.',
+              args: <String, Object?>{
+                'size': formatByteSize(bytes.length),
+                'limit': formatByteSize(limit),
+                'kind': MediaLimits.kindOf(mediaType),
+              },
+            ),
           );
         }
         return;
@@ -771,7 +1193,8 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
             total + (item.isUploaded ? 0 : item.size),
       );
       final ChatAttachment stored = await _storeAttachment(
-        id: 'attachment-${DateTime.now().microsecondsSinceEpoch}-'
+        id:
+            'attachment-${DateTime.now().microsecondsSinceEpoch}-'
             '${_attachments.length}',
         name: name,
         mediaType: mediaType,
@@ -785,7 +1208,14 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       }
     } on Object catch (error) {
       if (mounted) {
-        _showErrorToast(context, "Couldn't attach the pasted image: $error");
+        _showErrorToast(
+          context,
+          context.tr(
+            'chat.error.attachPasted',
+            "Couldn't attach the pasted image: {error}",
+            args: <String, Object?>{'error': error},
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isAttaching = false);
@@ -841,8 +1271,16 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       final bool accepted = widget.provider.sendSteeringMessage(
         content,
         onError: (Object error) {
-          if (mounted)
-            _showErrorToast(context, "Couldn't send the message: $error");
+          if (mounted) {
+            _showErrorToast(
+              context,
+              context.tr(
+                'chat.error.send',
+                "Couldn't send the message: {error}",
+                args: <String, Object?>{'error': error},
+              ),
+            );
+          }
         },
       );
       if (accepted) {
@@ -855,7 +1293,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
             _mentionQuery = null;
           });
         }
-        _scheduleScrollToBottom();
+        _scheduleScrollToBottom(force: true);
       }
       return;
     }
@@ -872,26 +1310,21 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
         final MaterializeThreadDraftCallback? materialize =
             widget.onMaterializeThreadDraft;
         if (materialize == null) {
-          throw StateError('The draft thread cannot be created.');
+          throw StateError(
+            trs(
+              'chat.error.draftThread',
+              'The draft thread cannot be created.',
+            ),
+          );
         }
         final String? chosenEngine = widget.provider.executorNodeId;
-        final String? chosenClient = widget.provider.clientExecutorId;
         provider = await materialize(content);
-        // The draft's choice (engine node or connected client) follows the new
-        // thread and is stored for it.
-        if ((chosenEngine != null || chosenClient != null) &&
-            !identical(provider, widget.provider)) {
-          if (chosenClient != null) {
-            provider.selectClientExecutor(chosenClient);
-          } else {
-            provider.selectExecutor(chosenEngine);
-          }
+        // The draft's engine choice follows the new thread and is stored for it.
+        if (chosenEngine != null && !identical(provider, widget.provider)) {
+          provider.selectExecutor(chosenEngine);
           final String? created = provider.threadUuid;
           if (created != null) {
-            unawaited(widget.executors?.saveSelection(
-              created,
-              chosenClient != null ? 'client:$chosenClient' : chosenEngine,
-            ));
+            unawaited(widget.executors?.saveSelection(created, chosenEngine));
           }
         }
         if (widget.executors case final ExecutorDirectory directory) {
@@ -931,18 +1364,32 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
           },
           onError: (Object error) {
             if (mounted) {
-              _showErrorToast(context, "Couldn't send the message: $error");
+              _showErrorToast(
+                context,
+                context.tr(
+                  'chat.error.send',
+                  "Couldn't send the message: {error}",
+                  args: <String, Object?>{'error': error},
+                ),
+              );
             }
           },
         ),
       );
     } on Object catch (error) {
       if (mounted) {
-        _showErrorToast(context, "Couldn't send the message: $error");
+        _showErrorToast(
+          context,
+          context.tr(
+            'chat.error.send',
+            "Couldn't send the message: {error}",
+            args: <String, Object?>{'error': error},
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isStarting = false);
-      _scheduleScrollToBottom();
+      _scheduleScrollToBottom(force: true);
     }
   }
 
@@ -956,6 +1403,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
   }
 
   void _toggleThreadSettings() {
+    _searchOpen = false;
     // The thread list and the settings share the space of the conversation.
     if (!_showThreadSettings && widget.threadsListVisible) {
       widget.onToggleThreadsList?.call();
@@ -997,6 +1445,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
     _tagSearchVersion++;
     _tagSearchDebounce?.cancel();
     widget.provider.removeListener(_onProviderChanged);
+    DictationShortcut.unregister(this);
     _voice
       ..removeListener(_onVoiceChanged)
       ..dispose();
@@ -1005,6 +1454,7 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
       ..dispose();
     _composerFocusNode.dispose();
     _scrollController.dispose();
+    _atBottom.dispose();
     super.dispose();
   }
 
@@ -1028,7 +1478,18 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
               widget.threadsListVisible && widget.threadsListBuilder != null;
           final bool showSettings = _showThreadSettings && !showThreads;
           // Either one replaces the conversation and its composer.
+          final bool canSearch =
+              widget.thread != null && widget.provider.repository != null;
+          final bool showSearch =
+              _searchOpen && canSearch && !showThreads && !showSettings;
           final bool overlay = showThreads || showSettings;
+          // Coming back from an overlay, the view opens at the newest message
+          // unless a search hit was just chosen.
+          if (_wasOverlay && !overlay && !_jumpToAnchor) {
+            _stickToBottom = true;
+            _scheduleScrollToBottom(force: true);
+          }
+          _wasOverlay = overlay;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
@@ -1037,8 +1498,9 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                   minTouchTarget: widget.minTouchTarget,
                   title: widget.title?.trim().isNotEmpty ?? false
                       ? widget.title!
-                      : 'New thread',
+                      : context.tr('chat.thread.new', 'New thread'),
                   canCreateThread:
+
                       widget.isComposerEnabled && widget.onCreateThread != null,
                   canEditThread:
                       (widget.isComposerEnabled || showSettings) &&
@@ -1054,6 +1516,8 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                   onToggleThreads: widget.threadsListBuilder == null
                       ? null
                       : _toggleThreadsList,
+                  searchVisible: showSearch,
+                  onToggleSearch: canSearch ? _toggleSearch : null,
                 ),
               ),
               Expanded(
@@ -1062,7 +1526,10 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                 // header's own inset) to its own header/fields, so its list's
                 // scrollbar stays flush with the panel's true edge instead of
                 // being inset along with everything else.
-                child: showThreads
+                child: Stack(
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: showThreads
                     ? widget.threadsListBuilder!(horizontalPadding + 8)
                     : showSettings &&
                           widget.workspace != null &&
@@ -1082,59 +1549,29 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                       )
                     : messages.isEmpty
                     ? _EmptyChat(name: widget.greetingName)
-                    : Scrollbar(
-                        controller: _scrollController,
-                        child: SelectionArea(
-                          child: ListView.builder(
-                            controller: _scrollController,
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalPadding + 14,
-                              14,
-                              horizontalPadding + 14,
-                              10,
-                            ),
-                            itemCount: messages.length,
-                            itemBuilder: (BuildContext context, int index) {
-                              final EngineChatMessage message = messages[index];
-                              final ToolCallInfo? toolCall = message.toolCall;
-                              if (toolCall != null) {
-                                // Tool calls, approvals and sub-agent work are
-                                // records, not replies: a collapsed card.
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: ToolActivityTile(call: toolCall),
-                                );
-                              }
-                              return _MessageBubble(
-                                message: message,
-                                timestamp: widget.provider.timestampFor(
-                                  message,
-                                ),
-                                authorAgentName:
-                                    message.authorAgentUuid == null
-                                    ? null
-                                    : _agentNameOf(message.authorAgentUuid!),
-                                hasAuthorAgent:
-                                    message.authorAgentUuid != null,
-                                minTouchTarget: widget.minTouchTarget,
-                                onSpeak:
-                                    _voice.canSpeak &&
-                                        message.origin ==
-                                            EngineChatMessageOrigin.assistant
-                                    ? () => unawaited(
-                                        _voice.toggleSpeak(
-                                          message,
-                                          message.text,
-                                        ),
-                                      )
-                                    : null,
-                                isSpeaking: _voice.speakingKey == message,
-                                streaming: widget.provider.isStreaming(message),
-                              );
-                            },
-                          ),
+                    : _conversation(messages, horizontalPadding),
+                    ),
+                    // Floats over the conversation; the composer stays usable.
+                    if (showSearch)
+                      Positioned(
+                        top: 8,
+                        left: horizontalPadding + 14,
+                        right: horizontalPadding + 14,
+                        child: Align(
+                          alignment: Alignment.topRight,
+                          child: ChatSearchBar(
+                          search: (String text) => widget.provider.repository!
+                              .searchMessages(widget.thread!.uuid, text),
+                          onNavigate: (ChatMessage hit) =>
+                              unawaited(_showSearchHit(hit)),
+                          onClose: _toggleSearch,
+                          onCleared: () => setState(() => _highlightId = null),
+                          minTouchTarget: widget.minTouchTarget,
+                        ),
                         ),
                       ),
+                  ],
+                ),
               ),
               if (!overlay)
                 if (widget.oauth case final OAuthAuthorization authorization)
@@ -1147,27 +1584,48 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                       error: widget.oauthError,
                     ),
                   ),
+              if (widget.credential case final CredentialRequest request)
+                gutter(
+                  _CredentialCard(
+                    request: request,
+                    logo: widget.credentialLogo,
+                    isSubmitting: widget.isSubmittingCredential,
+                    error: widget.credentialError,
+                    onSubmit: widget.onCredentialSubmit,
+                    onCancel: widget.onCredentialCancel,
+                  ),
+                ),
               if (!overlay)
                 if (widget.siteAccessOrigin case final String origin)
                   gutter(
                     AppBanner(
                       key: const ValueKey<String>('site-access-banner'),
                       tone: AppBannerTone.warning,
-                      title: 'Allow access to this site?',
-                      message:
-                          'The agent needs the browser to let this extension '
-                          'use $origin. The browser only grants that from a '
-                          'click.',
+                      title: context.tr(
+                        'chat.siteAccess.title',
+                        'Allow access to this site?',
+                      ),
+                      message: context.tr(
+                        'chat.siteAccess.message',
+                        'The agent needs the browser to let this extension '
+                            'use {origin}. The browser only grants that from a '
+                            'click.',
+                        args: <String, Object?>{'origin': origin},
+                      ),
                       actions: <Widget>[
                         TextButton(
                           key: const ValueKey<String>('site-access-decline'),
                           onPressed: widget.onDeclineSiteAccess,
-                          child: const Text('Not now'),
+                          child: Text(
+                            context.tr('chat.siteAccess.decline', 'Not now'),
+                          ),
                         ),
                         FilledButton(
                           key: const ValueKey<String>('site-access-allow'),
                           onPressed: widget.onAllowSiteAccess,
-                          child: const Text('Allow'),
+                          child: Text(
+                            context.tr('chat.siteAccess.allow', 'Allow'),
+                          ),
                         ),
                       ],
                     ),
@@ -1188,7 +1646,10 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                 gutter(
                   _EngineUnreachableNotice(
                     message: widget.errorMessage == null
-                        ? 'No engine is reachable'
+                        ? context.tr(
+                            'chat.engine.unreachable',
+                            'No engine is reachable',
+                          )
                         : describeChatError(widget.errorMessage!),
                     onOpenDevices: widget.isComposerEnabled
                         ? null
@@ -1239,7 +1700,12 @@ final class _EngineChatPanelState extends State<EngineChatPanel> {
                     onSend: _send,
                     onStop: _stopTurn,
                     voice: _voice,
-                    onToggleDictation: () => unawaited(_toggleDictation()),
+                    onToggleVoiceMessage: () =>
+                        unawaited(_toggleVoiceMessage()),
+                    onStartVoiceMessage: _startVoiceMessage,
+                    onSendVoiceMessage: () => unawaited(_sendVoiceMessage()),
+                    onCancelVoiceMessage: () =>
+                        unawaited(_cancelVoiceMessage()),
                     onToggleRealtime: () => unawaited(_toggleRealtime()),
                   ),
                 ),
@@ -1266,7 +1732,10 @@ final class _EngineUnreachableNotice extends StatelessWidget {
       message: message,
       actions: <Widget>[
         if (onOpenDevices != null)
-          TextButton(onPressed: onOpenDevices, child: const Text('Devices')),
+          TextButton(
+            onPressed: onOpenDevices,
+            child: Text(context.tr('chat.engine.devices', 'Devices')),
+          ),
       ],
     ),
   );
@@ -1282,8 +1751,15 @@ final class _ChatHeader extends StatelessWidget {
     required this.onEditThread,
     this.threadsVisible = false,
     this.onToggleThreads,
+    this.searchVisible = false,
+    this.onToggleSearch,
     this.minTouchTarget,
   });
+
+  /// Whether the in-thread search is open, and the button that opens it (null
+  /// hides the button: a draft thread has nothing stored to search).
+  final bool searchVisible;
+  final VoidCallback? onToggleSearch;
 
   final String title;
   final bool canCreateThread;
@@ -1301,29 +1777,48 @@ final class _ChatHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AppPanelHeader(
     title: title,
+    leading: onToggleSearch == null
+        ? null
+        : AppIconButton(
+            tooltip: searchVisible
+                ? context.tr('chat.header.closeSearch', 'Close search')
+                : context.tr('chat.search.hint', 'Search this thread'),
+            icon: FluentIcons.search_20_regular,
+            selected: searchVisible,
+            minTouchTarget: minTouchTarget,
+            onPressed: onToggleSearch,
+          ),
     titleWidget: Tooltip(
-      message: settingsVisible ? 'Close thread settings' : 'Thread settings',
+      message: settingsVisible
+          ? context.tr('chat.header.closeSettings', 'Close thread settings')
+          : context.tr('chat.header.settings', 'Thread settings'),
       child: AppListRow(
         title: title,
         titleBold: true,
         dense: true,
         minHeight: minTouchTarget,
         selected: settingsVisible,
-        semanticLabel: 'Thread settings: $title',
+        semanticLabel: context.tr(
+          'chat.header.settingsSemantic',
+          'Thread settings: {title}',
+          args: <String, Object?>{'title': title},
+        ),
         trailing: const Icon(FluentIcons.settings_16_regular, size: 16),
         onTap: canEditThread ? onEditThread : null,
       ),
     ),
     actions: <Widget>[
       AppIconButton(
-        tooltip: 'New thread',
+        tooltip: context.tr('chat.thread.new', 'New thread'),
         icon: FluentIcons.add_20_regular,
         minTouchTarget: minTouchTarget,
         onPressed: canCreateThread ? onCreateThread : null,
       ),
       if (onToggleThreads != null)
         AppIconButton(
-          tooltip: threadsVisible ? 'Close threads' : 'Threads',
+          tooltip: threadsVisible
+              ? context.tr('chat.threads.close', 'Close threads')
+              : context.tr('chat.threads.title', 'Threads'),
           icon: FluentIcons.chat_multiple_20_regular,
           selected: threadsVisible,
           minTouchTarget: minTouchTarget,
@@ -1340,16 +1835,22 @@ final class _EmptyChat extends StatelessWidget {
   final String? name;
 
   /// A greeting for the time of day.
-  static String greeting(DateTime now, String? name) {
+  static String greeting(BuildContext context, DateTime now, String? name) {
     final String period = now.hour < 5
-        ? 'Hello'
+        ? context.tr('chat.greeting.hello', 'Hello')
         : now.hour < 12
-        ? 'Good morning'
+        ? context.tr('chat.greeting.morning', 'Good morning')
         : now.hour < 18
-        ? 'Good afternoon'
-        : 'Good evening';
+        ? context.tr('chat.greeting.afternoon', 'Good afternoon')
+        : context.tr('chat.greeting.evening', 'Good evening');
     final String who = name?.trim() ?? '';
-    return who.isEmpty ? period : '$period, $who';
+    return who.isEmpty
+        ? period
+        : context.tr(
+            'chat.greeting.withName',
+            '{greeting}, {name}',
+            args: <String, Object?>{'greeting': period, 'name': who},
+          );
   }
 
   @override
@@ -1363,13 +1864,16 @@ final class _EmptyChat extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Text(
-              greeting(DateTime.now(), name),
+              greeting(context, DateTime.now(), name),
               textAlign: TextAlign.center,
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: 6),
             Text(
-              'What would you like to work on?',
+              context.tr(
+                'chat.empty.prompt',
+                'What would you like to work on?',
+              ),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
@@ -1382,9 +1886,56 @@ final class _EmptyChat extends StatelessWidget {
   }
 }
 
+/// Where one assistant text part sits in its reply: a reply is the run of
+/// assistant text parts and tool cards between two user (or system) messages.
+@visibleForTesting
+typedef AssistantReplyPart = ({bool isLast, String replyText});
+
+/// [isLast] is true for a user/system message, and for the last assistant text
+/// part of its reply. [replyText] is the whole reply's text (its parts joined by
+/// blank lines), or the message's own text when it is not an assistant part.
+@visibleForTesting
+AssistantReplyPart assistantReplyPart(
+  List<EngineChatMessage> messages,
+  int index,
+) {
+  final EngineChatMessage message = messages[index];
+  bool isReplyItem(EngineChatMessage m) =>
+      m.toolCall != null || m.origin == EngineChatMessageOrigin.assistant;
+  if (message.toolCall != null ||
+      message.origin != EngineChatMessageOrigin.assistant) {
+    return (isLast: true, replyText: message.text);
+  }
+  int end = index;
+  bool isLast = true;
+  for (
+    int i = index + 1;
+    i < messages.length && isReplyItem(messages[i]);
+    i++
+  ) {
+    end = i;
+    if (messages[i].toolCall == null && messages[i].text.trim().isNotEmpty) {
+      isLast = false;
+    }
+  }
+  if (!isLast) return (isLast: false, replyText: message.text);
+  int start = index;
+  while (start > 0 && isReplyItem(messages[start - 1])) {
+    start--;
+  }
+  final String replyText = <String>[
+    for (int i = start; i <= end; i++)
+      if (messages[i].toolCall == null && messages[i].text.trim().isNotEmpty)
+        messages[i].text.trim(),
+  ].join('\n\n');
+  return (isLast: true, replyText: replyText);
+}
+
 final class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
+    this.showFooter = true,
+    String? replyText,
     this.timestamp,
     this.authorAgentName,
     this.hasAuthorAgent = false,
@@ -1392,7 +1943,14 @@ final class _MessageBubble extends StatelessWidget {
     this.isSpeaking = false,
     this.streaming = false,
     this.minTouchTarget,
-  });
+  }) : replyText = replyText ?? '';
+
+  /// False for an assistant text part that is not the end of its reply: the
+  /// timestamp, badges and buttons are shown once, under the last part.
+  final bool showFooter;
+
+  /// What Copy copies: the whole reply for an assistant reply, else this text.
+  final String replyText;
 
   /// Whether this message was authored by an agent (so it shows an author
   /// chip). [authorAgentName] is the resolved name, or null when the agent is
@@ -1457,69 +2015,81 @@ final class _MessageBubble extends StatelessWidget {
               ],
             ),
           ),
-        Row(
-          children: <Widget>[
-            if (timestamp != null)
-              Text(
-                _formatTimestamp(timestamp!),
-                style: textTheme.labelSmall?.copyWith(
-                  color: metadataForeground,
-                ),
-              ),
-            if (hasAuthorAgent)
-              Padding(
-                padding: EdgeInsets.only(left: timestamp != null ? 8 : 0),
-                child: AppBadge(
-                  authorAgentName ?? 'Unknown agent',
-                  tone: AppBadgeTone.accent,
-                  icon: FluentIcons.bot_16_regular,
-                  maxWidth: 160,
-                ),
-              ),
-            if (isAssistant && message.ranOn != null)
-              NodeBadge(name: message.ranOn!),
-            if (isAssistant && message.elapsed != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 10),
-                child: Text(
-                  _formatElapsed(message.elapsed!),
+        if (showFooter)
+          Row(
+            children: <Widget>[
+              if (timestamp != null)
+                Text(
+                  _formatTimestamp(timestamp!),
                   style: textTheme.labelSmall?.copyWith(
                     color: metadataForeground,
                   ),
                 ),
-              ),
-            if (isAssistant && (message.tokens ?? 0) > 0)
-              Padding(
-                padding: const EdgeInsets.only(left: 10),
-                child: Text(
-                  '${message.tokens} tokens',
-                  style: textTheme.labelSmall?.copyWith(
-                    color: metadataForeground,
+              if (hasAuthorAgent)
+                Padding(
+                  padding: EdgeInsets.only(left: timestamp != null ? 8 : 0),
+                  child: AppBadge(
+                    authorAgentName ??
+                        context.tr('chat.message.unknownAgent', 'Unknown agent'),
+                    tone: AppBadgeTone.accent,
+                    icon: FluentIcons.bot_16_regular,
+                    maxWidth: 160,
                   ),
                 ),
-              ),
-            const Spacer(),
-            if (onSpeak != null)
+              if (isAssistant && message.ranOn != null)
+                NodeBadge(name: message.ranOn!),
+              if (isAssistant && message.elapsed != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: Text(
+                    _formatElapsed(message.elapsed!),
+                    style: textTheme.labelSmall?.copyWith(
+                      color: metadataForeground,
+                    ),
+                  ),
+                ),
+              if (isAssistant && (message.tokens ?? 0) > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: Text(
+                    context.tr(
+                      'chat.message.tokens',
+                      '{n} tokens',
+                      args: <String, Object?>{'n': message.tokens},
+                    ),
+                    style: textTheme.labelSmall?.copyWith(
+                      color: metadataForeground,
+                    ),
+                  ),
+                ),
+              const Spacer(),
+              if (onSpeak != null)
+                AppIconButton(
+                  tooltip: isSpeaking
+                      ? context.tr('chat.message.stopReading', 'Stop reading')
+                      : context.tr('chat.message.readAloud', 'Read aloud'),
+                  icon: isSpeaking
+                      ? FluentIcons.stop_16_regular
+                      : FluentIcons.speaker_2_16_regular,
+                  iconSize: 16,
+                  minTouchTarget: minTouchTarget,
+                  onPressed: onSpeak,
+                ),
               AppIconButton(
-                tooltip: isSpeaking ? 'Stop reading' : 'Read aloud',
-                icon: isSpeaking
-                    ? FluentIcons.stop_16_regular
-                    : FluentIcons.speaker_2_16_regular,
+                tooltip: context.tr('chat.message.copy', 'Copy message'),
+                icon: FluentIcons.copy_16_regular,
                 iconSize: 16,
                 minTouchTarget: minTouchTarget,
-                onPressed: onSpeak,
+                onPressed: (replyText.isEmpty ? text : replyText).isEmpty
+                    ? null
+                    : () => Clipboard.setData(
+                        ClipboardData(
+                          text: replyText.isEmpty ? text : replyText,
+                        ),
+                      ),
               ),
-            AppIconButton(
-              tooltip: 'Copy message',
-              icon: FluentIcons.copy_16_regular,
-              iconSize: 16,
-              minTouchTarget: minTouchTarget,
-              onPressed: text.isEmpty
-                  ? null
-                  : () => Clipboard.setData(ClipboardData(text: text)),
-            ),
-          ],
-        ),
+            ],
+          ),
       ],
     );
     final AppMessageRole role = isSystem
@@ -1538,7 +2108,7 @@ final class _MessageBubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    'Notification',
+                    context.tr('chat.message.notification', 'Notification'),
                     style: textTheme.labelSmall?.copyWith(
                       color: colors.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
@@ -1576,13 +2146,14 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
   bool _showAll = false;
 
   /// The operation as shown to the user ('execute' reads as "Run").
-  static String _operationLabel(String operation) => switch (operation) {
-    'execute' => 'Run',
-    'read' => 'Read',
-    'update' => 'Update',
-    'delete' => 'Delete',
-    _ => operation,
-  };
+  static String _operationLabel(BuildContext context, String operation) =>
+      switch (operation) {
+        'execute' => context.tr('chat.approval.opRun', 'Run'),
+        'read' => context.tr('chat.approval.opRead', 'Read'),
+        'update' => context.tr('chat.approval.opUpdate', 'Update'),
+        'delete' => context.tr('chat.approval.opDelete', 'Delete'),
+        _ => operation,
+      };
 
   static String _describe(Object? value) {
     final String text = value is String ? value : jsonEncode(value);
@@ -1601,8 +2172,13 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
   }
 
   /// One line that says what is being asked, shown while collapsed.
-  static String _summary(Map<String, dynamic> arguments) {
-    if (arguments.isEmpty) return 'no arguments';
+  static String _summary(
+    BuildContext context,
+    Map<String, dynamic> arguments,
+  ) {
+    if (arguments.isEmpty) {
+      return context.tr('chat.approval.noArgumentsInline', 'no arguments');
+    }
     return arguments.entries
         .map(
           (MapEntry<String, dynamic> entry) =>
@@ -1624,7 +2200,8 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
       children: <Widget>[
         if (entries.isEmpty)
           Text(
-            'No arguments.',
+            context.tr('chat.approval.noArguments', 'No arguments.'),
+
             style: textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic),
           )
         else
@@ -1672,12 +2249,18 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
         const SizedBox(height: 6),
         Text(
           widget.request.canRemember && widget.onAlways != null
-              ? 'Allow once runs this call only; you are asked again next time. '
-                    'Always allow stops asking for this tool in this workspace; you '
-                    'can take it back in the workspace settings. Deny stops it and '
-                    'tells the assistant it was refused.'
-              : 'Allow once runs this call only; you are asked again next time. '
-                    'Deny stops it and tells the assistant it was refused.',
+              ? context.tr(
+                  'chat.approval.helpRemember',
+                  'Allow once runs this call only; you are asked again next time. '
+                      'Always allow stops asking for this tool in this workspace; you '
+                      'can take it back in the workspace settings. Deny stops it and '
+                      'tells the assistant it was refused.',
+                )
+              : context.tr(
+                  'chat.approval.help',
+                  'Allow once runs this call only; you are asked again next time. '
+                      'Deny stops it and tells the assistant it was refused.',
+                ),
           style: textTheme.labelSmall,
         ),
       ],
@@ -1697,36 +2280,59 @@ final class _ToolApprovalCardState extends State<_ToolApprovalCard> {
             ? Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
-                  '${request.peerName ?? 'Another device'} wants to use a tool '
-                  'on this device',
+                  context.tr(
+                    'chat.approval.remotePeer',
+                    '{peer} wants to use a tool on this device',
+                    args: <String, Object?>{
+                      'peer':
+                          request.peerName ??
+                          context.tr(
+                            'chat.approval.anotherDevice',
+                            'Another device',
+                          ),
+                    },
+                  ),
                   key: const ValueKey<String>('remote-approval-peer'),
                   style: Theme.of(context).textTheme.labelMedium,
                 ),
               )
             : null,
-        title: 'Approval required: ${request.toolName}',
-        message:
-            '${_operationLabel(request.operation)}: '
-            '${_summary(request.arguments)}',
+        title: context.tr(
+          'chat.approval.title',
+          'Approval required: {tool}',
+          args: <String, Object?>{'tool': request.toolName},
+        ),
+        message: context.tr(
+          'chat.approval.message',
+          '{operation}: {summary}',
+          args: <String, Object?>{
+            'operation': _operationLabel(context, request.operation),
+            'summary': _summary(context, request.arguments),
+          },
+        ),
         messageMaxLines: _showAll ? 1 : 2,
         content: _showAll ? _details(context, colors) : null,
         actions: <Widget>[
           TextButton(
             onPressed: () => setState(() => _showAll = !_showAll),
-            child: Text(_showAll ? 'Hide details' : 'Details'),
+            child: Text(
+              _showAll
+                  ? context.tr('chat.approval.hideDetails', 'Hide details')
+                  : context.tr('chat.approval.details', 'Details'),
+            ),
           ),
           TextButton(
             onPressed: onDecision == null ? null : () => onDecision(false),
-            child: const Text('Deny'),
+            child: Text(context.tr('chat.approval.deny', 'Deny')),
           ),
           if (request.canRemember && widget.onAlways != null)
             OutlinedButton(
               onPressed: onDecision == null ? null : widget.onAlways,
-              child: const Text('Always allow'),
+              child: Text(context.tr('chat.approval.alwaysAllow', 'Always allow')),
             ),
           FilledButton(
             onPressed: onDecision == null ? null : () => onDecision(true),
-            child: const Text('Allow once'),
+            child: Text(context.tr('chat.approval.allowOnce', 'Allow once')),
           ),
         ],
       ),
@@ -1798,10 +2404,18 @@ final class _OAuthSignInCardState extends State<_OAuthSignInCard> {
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
       child: AppBanner(
         tone: AppBannerTone.warning,
-        title: toolName.isEmpty ? 'Sign in' : 'Sign in to $toolName',
-        message:
-            'Continue in your browser. If this device is not the one running '
-            'the engine, copy the address you end up on and paste it below.',
+        title: toolName.isEmpty
+            ? context.tr('chat.signin.title', 'Sign in')
+            : context.tr(
+                'chat.signin.titleTool',
+                'Sign in to {tool}',
+                args: <String, Object?>{'tool': toolName},
+              ),
+        message: context.tr(
+          'chat.signin.message',
+          'Continue in your browser. If this device is not the one running '
+              'the engine, copy the address you end up on and paste it below.',
+        ),
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -1809,7 +2423,9 @@ final class _OAuthSignInCardState extends State<_OAuthSignInCard> {
               alignment: Alignment.centerLeft,
               child: FilledButton(
                 onPressed: widget.onOpen,
-                child: const Text('Open sign-in page'),
+                child: Text(
+                  context.tr('chat.signin.open', 'Open sign-in page'),
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -1817,7 +2433,10 @@ final class _OAuthSignInCardState extends State<_OAuthSignInCard> {
               child: AppTextField(
                 controller: _pasted,
                 onSubmitted: (_) => _submit(),
-                hintText: 'Paste the address or code',
+                hintText: context.tr(
+                  'chat.signin.pasteHint',
+                  'Paste the address or code',
+                ),
               ),
             ),
             if (widget.error case final String message)
@@ -1834,12 +2453,86 @@ final class _OAuthSignInCardState extends State<_OAuthSignInCard> {
           ],
         ),
         actions: <Widget>[
-          TextButton(onPressed: widget.onCancel, child: const Text('Cancel')),
+          TextButton(
+            onPressed: widget.onCancel,
+            child: Text(context.tr('chat.signin.cancel', 'Cancel')),
+          ),
           FilledButton(
             onPressed: _canSubmit ? _submit : null,
-            child: const Text('Submit'),
+            child: Text(context.tr('chat.signin.submit', 'Submit')),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The assistant needs an API key, token or password for a linked account. The form is private:
+/// the value is sent straight to the engine, not through the conversation, so the assistant
+/// never sees it.
+final class _CredentialCard extends StatelessWidget {
+  const _CredentialCard({
+    required this.request,
+    required this.logo,
+    required this.isSubmitting,
+    required this.error,
+    required this.onSubmit,
+    required this.onCancel,
+  }) : super(key: const ValueKey<String>('credential-card'));
+
+  final CredentialRequest request;
+  final ImageProvider? logo;
+  final bool isSubmitting;
+  final String? error;
+  final void Function(String secret, String? username)? onSubmit;
+  final VoidCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final String name = request.connectionName;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      child: AppBanner(
+        tone: AppBannerTone.warning,
+        title: name.isEmpty
+            ? context.tr(
+                'chat.credential.title',
+                'Enter the {secret}',
+                args: <String, Object?>{'secret': request.secretLabel},
+              )
+            : context.tr(
+                'chat.credential.titleFor',
+                'Enter the {secret} for {name}',
+                args: <String, Object?>{
+                  'secret': request.secretLabel,
+                  'name': name,
+                },
+              ),
+        message: context.tr(
+          'chat.credential.message',
+          'Type it here, not in the chat. It goes straight to Subconscious and is '
+              'stored encrypted. The assistant never sees it.',
+        ),
+        content: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            AppServiceLogo(name: name, image: logo, size: 32),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AppCredentialForm(
+                secretLabel: request.secretLabel,
+                needsUsername: request.needsUsername,
+                isBusy: isSubmitting,
+                error: error,
+                resetKey: request.requestId,
+                submitLabel: context.tr('chat.credential.save', 'Save'),
+                onCancel: onCancel,
+                onSubmit: (String secret, String? username) =>
+                    onSubmit?.call(secret, username),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1870,13 +2563,20 @@ final class _Composer extends StatelessWidget {
     required this.onSend,
     required this.onStop,
     required this.voice,
-    required this.onToggleDictation,
+    required this.onToggleVoiceMessage,
+    required this.onStartVoiceMessage,
+    required this.onSendVoiceMessage,
+    required this.onCancelVoiceMessage,
     required this.onToggleRealtime,
     this.executorPicker,
     this.minTouchTarget,
+    this.readImage = readClipboardImage,
   });
 
   final double? minTouchTarget;
+
+  /// Reads an image from the clipboard on paste; see [readClipboardImage].
+  final ClipboardImageReader readImage;
 
   /// Optional "run on" control shown next to the send button.
   final Widget? executorPicker;
@@ -1907,7 +2607,13 @@ final class _Composer extends StatelessWidget {
   final VoidCallback onSend;
   final VoidCallback onStop;
   final VoiceController voice;
-  final VoidCallback onToggleDictation;
+
+  /// Voice messages: tap the microphone to start and again to send, or hold
+  /// the send button and release to send. Cancel drops a hold's recording.
+  final VoidCallback onToggleVoiceMessage;
+  final VoidCallback onStartVoiceMessage;
+  final VoidCallback onSendVoiceMessage;
+  final VoidCallback onCancelVoiceMessage;
   final VoidCallback onToggleRealtime;
 
   /// Keyboard handling for the composer field:
@@ -1917,6 +2623,15 @@ final class _Composer extends StatelessWidget {
   KeyEventResult _onComposerKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    // Flutter's paste is text-only, so a screenshot on the clipboard would be
+    // dropped. Check for an image first; with none, run the normal text paste.
+    if (event is KeyDownEvent &&
+        enabled &&
+        clipboardImagesSupported &&
+        _isPasteShortcut(event.logicalKey)) {
+      unawaited(_pasteFromClipboard());
+      return KeyEventResult.handled;
     }
     if (event.logicalKey != LogicalKeyboardKey.enter &&
         event.logicalKey != LogicalKeyboardKey.numpadEnter) {
@@ -1938,6 +2653,43 @@ final class _Composer extends StatelessWidget {
     if (!enabled) return KeyEventResult.handled;
     onSend();
     return KeyEventResult.handled;
+  }
+
+  /// Ctrl+V (Cmd+V on macOS) or Shift+Insert.
+  static bool _isPasteShortcut(LogicalKeyboardKey key) {
+    final HardwareKeyboard keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed) return false;
+    if (key == LogicalKeyboardKey.keyV) {
+      return (keyboard.isControlPressed || keyboard.isMetaPressed) &&
+          !keyboard.isShiftPressed;
+    }
+    return key == LogicalKeyboardKey.insert &&
+        keyboard.isShiftPressed &&
+        !keyboard.isControlPressed;
+  }
+
+  /// Attaches a clipboard image, or pastes clipboard text into the field when
+  /// there is no image.
+  Future<void> _pasteFromClipboard() async {
+    ClipboardImageData? image;
+    try {
+      image = await readImage();
+    } on Object catch (error) {
+      debugPrint('Could not read an image from the clipboard: $error');
+    }
+    if (image != null) {
+      onPasteImage(image.bytes, image.mediaType);
+      return;
+    }
+    // The field's own paste action lives inside EditableText, below the
+    // focus node's context, so invoking from there runs the standard paste.
+    final BuildContext? fieldContext = focusNode.context;
+    if (fieldContext != null && fieldContext.mounted) {
+      Actions.maybeInvoke<PasteTextIntent>(
+        fieldContext,
+        const PasteTextIntent(SelectionChangedCause.keyboard),
+      );
+    }
   }
 
   void _insertNewline() {
@@ -2031,7 +2783,11 @@ final class _Composer extends StatelessWidget {
                     Tooltip(
                       message: file.label,
                       child: AppBadge(
-                        'Active: ${file.label}',
+                        context.tr(
+                          'chat.composer.active',
+                          'Active: {file}',
+                          args: <String, Object?>{'file': file.label},
+                        ),
                         icon: FluentIcons.edit_20_regular,
                         maxWidth: 180,
                       ),
@@ -2044,7 +2800,11 @@ final class _Composer extends StatelessWidget {
                         '${attachment.name} · ${formatByteSize(attachment.size)}',
                         icon: _attachmentKindIcon(attachment.kind),
                         maxWidth: 220,
-                        deleteTooltip: 'Remove ${attachment.name}',
+                        deleteTooltip: context.tr(
+                          'chat.composer.removeAttachment',
+                          'Remove {name}',
+                          args: <String, Object?>{'name': attachment.name},
+                        ),
                         onDeleted: interactive
                             ? () => onRemoveAttachment(attachment.id)
                             : null,
@@ -2087,7 +2847,12 @@ final class _Composer extends StatelessWidget {
               // inserting a line break on mobile soft keyboards.
               textInputAction: TextInputAction.newline,
               decoration: InputDecoration(
-                hintText: enabled ? 'Ask anything…' : 'Engine unavailable',
+                hintText: enabled
+                    ? context.tr('chat.composer.hint', 'Ask anything…')
+                    : context.tr(
+                        'chat.composer.unavailable',
+                        'Engine unavailable',
+                      ),
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
@@ -2103,7 +2868,7 @@ final class _Composer extends StatelessWidget {
             child: Row(
               children: <Widget>[
                 AppIconButton(
-                  tooltip: 'Attach files',
+                  tooltip: context.tr('chat.composer.attach', 'Attach files'),
                   icon: FluentIcons.attach_20_regular,
                   iconSize: 19,
                   minTouchTarget: minTouchTarget,
@@ -2114,21 +2879,18 @@ final class _Composer extends StatelessWidget {
                       ? onAddAttachment
                       : null,
                 ),
-                if (voice.canDictate) ...<Widget>[
-                  AppSpacing.controlGap,
-                  _DictationButton(
-                    state: voice.dictation,
-                    enabled: enabled && voice.realtime == RealtimeState.off,
-                    onPressed: onToggleDictation,
-                    minTouchTarget: minTouchTarget,
-                  ),
-                ],
                 if (voice.canRealtime) ...<Widget>[
                   AppSpacing.controlGap,
                   AppIconButton(
                     tooltip: voice.realtime == RealtimeState.off
-                        ? 'Talk (realtime voice)'
-                        : 'End voice conversation',
+                        ? context.tr(
+                            'chat.composer.talk',
+                            'Talk (realtime voice)',
+                          )
+                        : context.tr(
+                            'chat.composer.endVoice',
+                            'End voice conversation',
+                          ),
                     icon: FluentIcons.headphones_sound_wave_20_regular,
                     iconSize: 19,
                     selected: voice.realtime != RealtimeState.off,
@@ -2146,7 +2908,15 @@ final class _Composer extends StatelessWidget {
                         : minTouchTarget!,
                     value: effectiveModelId,
                     hint: Text(
-                      models.isEmpty ? 'No models available' : 'Select a model',
+                      models.isEmpty
+                          ? context.tr(
+                              'chat.composer.noModels',
+                              'No models available',
+                            )
+                          : context.tr(
+                              'chat.composer.selectModel',
+                              'Select a model',
+                            ),
                       overflow: TextOverflow.ellipsis,
                     ),
                     items: <DropdownMenuItem<String>>[
@@ -2193,20 +2963,31 @@ final class _Composer extends StatelessWidget {
                 AppSpacing.controlGap,
                 // Carries its own trailing gap, so a hidden picker adds none.
                 ?executorPicker,
-                AppIconButton(
-                  tooltip: !enabled
-                      ? 'Engine unavailable'
-                      : isSending
-                      ? 'Send to the running agent'
-                      : 'Send',
-                  icon: FluentIcons.send_20_regular,
-                  minTouchTarget: minTouchTarget,
-                  onPressed: enabled ? onSend : null,
+                // Rebuilt as the text changes, so it turns from a microphone
+                // into a send arrow as soon as the user types.
+                ListenableBuilder(
+                  listenable: controller,
+                  builder: (BuildContext context, Widget? _) => _SendButton(
+                    enabled: enabled,
+                    isSending: isSending,
+                    canRecord:
+                        voice.canDictate && voice.realtime == RealtimeState.off,
+                    hasContent:
+                        controller.text.trim().isNotEmpty ||
+                        attachments.isNotEmpty,
+                    dictation: voice.dictation,
+                    onSend: onSend,
+                    onToggleRecording: onToggleVoiceMessage,
+                    onHoldStart: onStartVoiceMessage,
+                    onHoldEnd: onSendVoiceMessage,
+                    onHoldCancel: onCancelVoiceMessage,
+                    minTouchTarget: minTouchTarget,
+                  ),
                 ),
                 if (isSending) ...<Widget>[
                   AppSpacing.controlGap,
                   AppIconButton(
-                    tooltip: 'Stop',
+                    tooltip: context.tr('chat.composer.stop', 'Stop'),
                     icon: FluentIcons.stop_20_regular,
                     minTouchTarget: minTouchTarget,
                     onPressed: onStop,
@@ -2221,49 +3002,121 @@ final class _Composer extends StatelessWidget {
   }
 }
 
-final class _DictationButton extends StatelessWidget {
-  const _DictationButton({
-    required this.state,
+/// The composer's one action button: send, and record a voice message.
+///
+/// * With a speech-to-text model and nothing typed it is a microphone: tap to
+///   start recording and tap again to send it.
+/// * Once there is text (or an attachment) it is the send arrow.
+/// * Either way, holding it records, and releasing sends the recording.
+///   Dragging off the button before releasing drops the recording instead.
+///
+/// A voice message is transcribed and sent as the message; it is not put in
+/// the composer for editing.
+final class _SendButton extends StatelessWidget {
+  const _SendButton({
     required this.enabled,
-    required this.onPressed,
+    required this.isSending,
+    required this.canRecord,
+    required this.hasContent,
+    required this.dictation,
+    required this.onSend,
+    required this.onToggleRecording,
+    required this.onHoldStart,
+    required this.onHoldEnd,
+    required this.onHoldCancel,
     this.minTouchTarget,
   });
 
-  final DictationState state;
   final bool enabled;
-  final VoidCallback onPressed;
+  final bool isSending;
+
+  /// A speech-to-text model is configured and no realtime call is open.
+  final bool canRecord;
+
+  /// The composer holds text or attachments to send.
+  final bool hasContent;
+  final DictationState dictation;
+  final VoidCallback onSend;
+  final VoidCallback onToggleRecording;
+  final VoidCallback onHoldStart;
+  final VoidCallback onHoldEnd;
+  final VoidCallback onHoldCancel;
   final double? minTouchTarget;
+
+  /// How far outside the button a hold may be released and still send.
+  static const double _releaseSlop = 24;
+
+  void _endHold(BuildContext context, LongPressEndDetails details) {
+    final Size size =
+        (context.findRenderObject() as RenderBox?)?.size ?? Size.zero;
+    final Offset at = details.localPosition;
+    final bool released =
+        at.dx >= -_releaseSlop &&
+        at.dy >= -_releaseSlop &&
+        at.dx <= size.width + _releaseSlop &&
+        at.dy <= size.height + _releaseSlop;
+    released ? onHoldEnd() : onHoldCancel();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final double dimension = minTouchTarget == null || minTouchTarget! < 32
-        ? 32
-        : minTouchTarget!;
-    return switch (state) {
-      DictationState.transcribing => SizedBox.square(
-        dimension: dimension,
-        child: const Padding(
-          padding: EdgeInsets.all(8),
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-      ),
-      DictationState.recording => AppIconButton(
-        tooltip: 'Stop recording',
+    final bool holdable = enabled && canRecord;
+    if (dictation == DictationState.transcribing) {
+      return AppIconButton(
+        tooltip: context.tr('chat.composer.transcribing', 'Transcribing…'),
+        icon: FluentIcons.mic_20_regular,
+        busy: true,
+        minTouchTarget: minTouchTarget,
+        onPressed: null,
+      );
+    }
+    if (dictation == DictationState.recording) {
+      return AppIconButton(
+        tooltip: context.tr('chat.composer.stopAndSend', 'Stop and send'),
         icon: FluentIcons.stop_20_filled,
         iconSize: 18,
         selected: true,
         destructive: true,
         minTouchTarget: minTouchTarget,
-        onPressed: onPressed,
-      ),
-      DictationState.idle => AppIconButton(
-        tooltip: 'Dictate a message',
-        icon: FluentIcons.mic_20_regular,
-        iconSize: 19,
-        minTouchTarget: minTouchTarget,
-        onPressed: enabled ? onPressed : null,
-      ),
-    };
+        onPressed: onToggleRecording,
+        // Ends a hold that started this recording.
+        onLongPressEnd: holdable
+            ? (LongPressEndDetails details) => _endHold(context, details)
+            : null,
+      );
+    }
+    final bool microphone = holdable && !hasContent;
+    return AppIconButton(
+      tooltip: !enabled
+          ? context.tr('chat.composer.unavailable', 'Engine unavailable')
+          : microphone
+          ? (DictationShortcut.isSupported
+                ? context.tr(
+                    'chat.composer.recordShortcut',
+                    'Record a voice message (tap, or hold and release). '
+                        'Shortcut: {shortcut}',
+                    args: <String, Object?>{'shortcut': DictationShortcut.label},
+                  )
+                : context.tr(
+                    'chat.composer.record',
+                    'Record a voice message (tap, or hold and release)',
+                  ))
+          : isSending
+          ? context.tr('chat.composer.steer', 'Send to the running agent')
+          : holdable
+          ? context.tr('chat.composer.sendHold', 'Send (hold to record)')
+          : context.tr('chat.composer.send', 'Send'),
+      icon: microphone
+          ? FluentIcons.mic_20_regular
+          : FluentIcons.send_20_regular,
+      iconSize: microphone ? 19 : null,
+      minTouchTarget: minTouchTarget,
+      onPressed: !enabled ? null : (microphone ? onToggleRecording : onSend),
+      onLongPressStart: holdable ? (_) => onHoldStart() : null,
+      onLongPressEnd: holdable
+          ? (LongPressEndDetails details) => _endHold(context, details)
+          : null,
+    );
   }
 }
 
@@ -2278,20 +3131,32 @@ final class _VoiceBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final VoiceLine? last = voice.lines.isEmpty ? null : voice.lines.last;
     final String status = voice.realtime == RealtimeState.connecting
-        ? 'Connecting…'
+        ? context.tr('chat.voice.connecting', 'Connecting…')
         : voice.toolActivity != null
-        ? 'Working on it…'
-        : 'Listening';
+        ? context.tr('chat.voice.working', 'Working on it…')
+        : context.tr('chat.voice.listening', 'Listening');
     return Padding(
       padding: const EdgeInsets.only(top: 4),
       child: AppBanner(
         title: status,
         message: last == null
             ? ''
-            : '${last.role == 'user' ? 'You' : 'Assistant'}: ${last.text}',
+            : context.tr(
+                'chat.voice.line',
+                '{who}: {text}',
+                args: <String, Object?>{
+                  'who': last.role == 'user'
+                      ? context.tr('chat.voice.you', 'You')
+                      : context.tr('chat.voice.assistant', 'Assistant'),
+                  'text': last.text,
+                },
+              ),
         messageMaxLines: 2,
         actions: <Widget>[
-          TextButton(onPressed: onEnd, child: const Text('End')),
+          TextButton(
+            onPressed: onEnd,
+            child: Text(context.tr('chat.voice.end', 'End')),
+          ),
         ],
       ),
     );
@@ -2429,8 +3294,9 @@ final class _ComposerTextController extends TextEditingController {
     };
     if (tokens.isEmpty) return TextSpan(style: style, text: text);
     // Longest first, so a token that contains another wins the match.
-    final List<String> ordered = tokens.keys.toList(growable: false)
-      ..sort((String left, String right) => right.length.compareTo(left.length));
+    final List<String> ordered = tokens.keys.toList(
+      growable: false,
+    )..sort((String left, String right) => right.length.compareTo(left.length));
     final ColorScheme colors = Theme.of(context).colorScheme;
     final List<InlineSpan> spans = <InlineSpan>[];
     int cursor = 0;
@@ -2575,7 +3441,8 @@ Widget _modelDropdownLabel(
       children: <InlineSpan>[
         if (isDefault)
           TextSpan(
-            text: ' (default)',
+            text: context.tr('chat.model.defaultSuffix', ' (default)'),
+
             style: TextStyle(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
@@ -2596,7 +3463,12 @@ Widget _modelDropdownLabel(
       Flexible(child: label),
       const SizedBox(width: 6),
       Tooltip(
-        message: 'Reads ${inputModeSentence(modes)}',
+        message: context.tr(
+          'chat.model.reads',
+          'Reads {inputs}',
+          args: <String, Object?>{'inputs': inputModeSentence(modes)},
+        ),
+
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -2819,7 +3691,14 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _loading = false);
-      _showErrorToast(context, "Couldn't load thread tools: $error");
+      _showErrorToast(
+        context,
+        context.tr(
+          'chat.error.loadThreadTools',
+          "Couldn't load thread tools: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     }
   }
 
@@ -2862,7 +3741,14 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
       );
     } on Object catch (error) {
       if (mounted) {
-        _showErrorToast(context, "Couldn't save thread settings: $error");
+        _showErrorToast(
+        context,
+        context.tr(
+          'chat.error.saveThreadSettings',
+          "Couldn't save thread settings: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -2888,7 +3774,7 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
         LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
             final Widget title = Text(
-              'Edit Thread',
+              context.tr('chat.settings.title', 'Edit Thread'),
               style: AppPanelHeader.titleStyle(context),
             );
             // AppIconButtons already carry their own margin; the gap here is
@@ -2898,14 +3784,20 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 AppIconButton(
-                  tooltip: 'Save thread settings',
+                  tooltip: context.tr(
+                    'chat.settings.save',
+                    'Save thread settings',
+                  ),
                   icon: FluentIcons.save_20_regular,
                   busy: _saving,
                   onPressed: _loading || _saving ? null : _submit,
                 ),
                 AppSpacing.iconRowGap,
                 AppIconButton(
-                  tooltip: 'Cancel thread settings',
+                  tooltip: context.tr(
+                    'chat.settings.cancel',
+                    'Cancel thread settings',
+                  ),
                   icon: FluentIcons.dismiss_20_regular,
                   onPressed: _saving ? null : widget.onCancel,
                 ),
@@ -2926,15 +3818,15 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
         ),
         AppFormTheme(
           child: AppTextField(
-            label: 'Thread name',
+            label: context.tr('chat.settings.name', 'Thread name'),
             controller: _titleController,
             autofocus: widget.isDraft,
             enabled: !_saving,
-            hintText: 'New thread',
+            hintText: context.tr('chat.thread.new', 'New thread'),
           ),
         ),
         if (widget.threadUuid case final String threadUuid) ...<Widget>[
-          const AppFieldLabel('Thread UUID'),
+          AppFieldLabel(context.tr('chat.settings.uuid', 'Thread UUID')),
           AppFieldRow(
             field: AppFormTheme(
               child: AppTextField(
@@ -2947,12 +3839,15 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
             actions: <Widget>[
               AppIconButton(
                 outlined: true,
-                tooltip: 'Copy thread UUID',
+                tooltip: context.tr('chat.settings.copyUuid', 'Copy thread UUID'),
                 icon: FluentIcons.copy_20_regular,
                 onPressed: () async {
                   await Clipboard.setData(ClipboardData(text: threadUuid));
                   if (context.mounted) {
-                    showAppSnack(context, 'Thread UUID copied');
+                    showAppSnack(
+                      context,
+                      context.tr('chat.settings.uuidCopied', 'Thread UUID copied'),
+                    );
                   }
                 },
               ),
@@ -2962,9 +3857,16 @@ final class _ThreadSettingsPanelState extends State<_ThreadSettingsPanel> {
         const SizedBox(height: 8),
         _switchRow(
           context,
-          title: 'Use workspace defaults',
-          subtitle:
-              'Inherit the tool policy configured for ${widget.workspace.name}.',
+          title: context.tr(
+            'chat.settings.useDefaults',
+            'Use workspace defaults',
+          ),
+          subtitle: context.tr(
+            'chat.settings.inherit',
+            'Inherit the tool policy configured for {workspace}.',
+            args: <String, Object?>{'workspace': widget.workspace.name},
+          ),
+
           value: _useWorkspaceDefaults,
           onChanged: _loading || _saving
               ? null

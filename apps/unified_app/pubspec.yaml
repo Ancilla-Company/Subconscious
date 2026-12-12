@@ -32,6 +32,7 @@ dependencies:
   file_selector: 1.1.0
   record: 7.1.2
   audioplayers: 6.4.0
+  pasteboard: ^0.6.2
 
 dev_dependencies:
   flutter_test:
@@ -44,5 +45,6 @@ flutter:
   assets:
     - assets/document_preview/
     - assets/document_preview/licenses/
+    - assets/locales/en.json
     - windows/runner/resources/app_icon.ico
     - windows/runner/resources/icon_title.svg

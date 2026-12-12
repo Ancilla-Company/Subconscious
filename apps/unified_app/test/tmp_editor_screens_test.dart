@@ -7,10 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
-import 'package:flutter_code_editor/flutter_code_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unified_app/features/editor/controller/editor_document_store.dart';
 import 'package:unified_app/features/editor/controller/editor_tab.dart';
+import 'package:unified_app/features/editor/presentation/workspace_code_controller.dart';
 import 'package:unified_app/features/editor/presentation/workspace_file_editor.dart';
 
 import 'tmp_store_test.dart' show FakeDrafts, FakeGateway, makeStore, refs;
@@ -254,13 +254,13 @@ void main() {
     final Setup s = await setup(tester, active: 'app.py');
     await tester.pumpWidget(app(s));
     await tester.pump(const Duration(milliseconds: 100));
-    final CodeField field = tester.widget<CodeField>(find.byType(CodeField));
+    final WorkspaceCodeController codeController = tester.widget<TextField>(find.byType(TextField)).controller! as WorkspaceCodeController;
     expect(
-      field.controller.fullText,
+      codeController.fullText,
       pythonSample,
       reason: 'tabs and everything else load untouched',
     );
-    expect(field.controller.fullText.contains('\t'), isTrue);
+    expect(codeController.fullText.contains('\t'), isTrue);
     await shot(tester, '6_code');
     await tester.tap(find.text('todo.txt'));
     await tester.pump(const Duration(milliseconds: 200));
@@ -319,8 +319,8 @@ void main() {
     // closing with Save writes first
     await tester.tap(find.text('app.py'));
     await tester.pump(const Duration(milliseconds: 100));
-    final CodeField code = tester.widget<CodeField>(find.byType(CodeField));
-    code.controller.fullText = '${code.controller.fullText}# end\n';
+    final WorkspaceCodeController code = tester.widget<TextField>(find.byType(TextField)).controller! as WorkspaceCodeController;
+    code.fullText = '${code.fullText}# end\n';
     await tester.pump(const Duration(milliseconds: 100));
     expect(tab(s, 'app.py').isDirty, isTrue);
     await tester.tap(find.byTooltip('Close app.py'));

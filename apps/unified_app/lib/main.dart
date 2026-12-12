@@ -7,6 +7,9 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import 'features/account/account_controller.dart';
+import 'features/android_automation/android_automation_controller.dart';
+import 'features/android_automation/android_automation_platform.dart';
+import 'features/android_automation/android_control_consent.dart';
 import 'features/connection/engine_bootstrap.dart';
 import 'features/connection/engine_connection_resolver.dart';
 import 'features/connection/engine_launcher.dart';
@@ -18,9 +21,29 @@ import 'features/extension/extension_connection_resolver.dart';
 import 'features/extension/extension_host.dart';
 import 'features/extension/extension_runtime.dart';
 import 'features/hive/hive_runtime.dart';
+import 'features/localization/language_controller.dart';
+import 'features/localization/language_repository.dart';
+import 'features/meeting_island/island_platform.dart';
+import 'features/meeting_island/island_view.dart';
+import 'features/meeting_island/meeting_island.dart';
+import 'features/settings/app_theme_set.dart';
 import 'features/settings/controller/settings_controller.dart';
+import 'features/voice/dictation_shortcut.dart';
+import 'features/voice/floating/floating_voice_controller.dart';
+import 'features/voice/floating/floating_voice_platform.dart';
+import 'features/voice/floating/voice_overlay_app.dart';
 
-Future<void> main() async {
+/// The floating voice button's own engine, started by the Android
+/// `VoiceOverlayService` in its window over other apps.
+@pragma('vm:entry-point')
+void voiceOverlayMain() => runVoiceOverlay();
+
+Future<void> main(List<String> arguments) async {
+  // The meeting island's window runs this same app as a second, tiny view.
+  if (isIslandViewLaunch(arguments)) {
+    runIslandView();
+    return;
+  }
   WidgetsFlutterBinding.ensureInitialized();
   await initGuiLog();
   _installErrorLogging();
@@ -147,10 +170,85 @@ Future<void> main() async {
         guiLog('App lifecycle: ${state.name}'),
   );
   unawaited(_loadEngineAndRestoreAccount(controller, accountController));
+  if (FloatingVoiceController.isSupported) {
+    controller.floatingVoice = FloatingVoiceController.forDashboard(
+      controller,
+      platform: MethodChannelFloatingVoicePlatform(),
+      look: (DashboardSettingsController settings) => FloatingVoiceLook(
+        side: settings.voiceButtonSide,
+        seedColor: _accentColor(settings.accentTheme),
+        monochrome: settings.accentTheme == AppAccentTheme.neutral,
+        dark: switch (settings.lightingMode) {
+          AppLightingMode.device =>
+            PlatformDispatcher.instance.platformBrightness == Brightness.dark,
+          AppLightingMode.light => false,
+          AppLightingMode.dark => true,
+        },
+      ),
+    )..start();
+  }
+  if (DictationShortcut.isSupported) {
+    // The engine's system-wide dictation shortcut (when turned on in Settings,
+    // Audio) reaches the composer through the engine's socket.
+    controller.engineSocketListeners.add(DictationShortcut.attachSocket);
+  }
+  if (MeetingIsland.isSupported) {
+    // The floating meeting recorder: the control surface of the engine's
+    // meeting recorder (record, stop, workspace), shown while a meeting is on.
+    MeetingIsland.start(
+      controller,
+      look: () => IslandLook(
+        seedColor: _accentColor(controller.settings.accentTheme),
+        monochrome: controller.settings.accentTheme == AppAccentTheme.neutral,
+        dark: switch (controller.settings.lightingMode) {
+          AppLightingMode.device =>
+            PlatformDispatcher.instance.platformBrightness == Brightness.dark,
+          AppLightingMode.light => false,
+          AppLightingMode.dark => true,
+        },
+      ),
+    );
+  }
+  final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>(
+    debugLabel: 'root',
+  );
+  if (AndroidAutomationController.isSupported) {
+    // AI device control: the accessibility service's tools, offered to the
+    // engine while the service is on. The consent dialog opens over the app.
+    final AndroidAutomationController automation = AndroidAutomationController(
+      platform: MethodChannelAndroidAutomationPlatform(),
+      consent: (ControlRequest request) =>
+          showAndroidControlConsent(navigatorKey, request),
+    );
+    unawaited(automation.start());
+    controller.localTools.add(automation);
+  }
+  // The UI language is the engine's: every client fetches the pack the engine
+  // has selected (on connect, and when the engine says it changed), keeps the
+  // last one cached for offline starts, and is English without either.
+  final LanguageController languageController = LanguageController(
+    repository: () {
+      final RestEngineClient? rest = controller.repository?.rest;
+      return controller.isConnected && rest != null
+          ? RestLanguageRepository(rest)
+          : null;
+    },
+    cache: SecureLanguageCache(),
+  );
+  bool languageEngineUp = false;
+  controller.addListener(() {
+    final bool up = controller.isConnected;
+    if (up && !languageEngineUp) unawaited(languageController.refresh());
+    languageEngineUp = up;
+  });
+  controller.onLanguageChanged = () => unawaited(languageController.refresh());
+  unawaited(languageController.start());
   runApp(
     SubconsciousApp(
       dashboardController: controller,
       accountController: accountController,
+      navigatorKey: navigatorKey,
+      languageController: languageController,
     ),
   );
 }
@@ -236,11 +334,20 @@ final class SubconsciousApp extends StatelessWidget {
   const SubconsciousApp({
     required this.dashboardController,
     required this.accountController,
+    this.navigatorKey,
+    this.languageController,
     super.key,
   });
 
   final DashboardController dashboardController;
   final AccountController accountController;
+
+  /// The UI language. Without one the app is English.
+  final LanguageController? languageController;
+
+  /// The root navigator, for dialogs opened outside the widget tree (the
+  /// Android device-control consent prompt).
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -250,27 +357,37 @@ final class SubconsciousApp extends StatelessWidget {
           dashboardController.settings.accentTheme;
       final Color accentColor = _accentColor(accentTheme);
       final bool monochrome = accentTheme == AppAccentTheme.neutral;
+      final AppThemeSet themes = appThemeSetFor(
+        dashboardController.settings,
+        accentColor: accentColor,
+        monochrome: monochrome,
+      );
       return MaterialApp(
+        navigatorKey: navigatorKey,
         debugShowCheckedModeBanner: false,
         localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
           GlobalMaterialLocalizations.delegate,
           GlobalCupertinoLocalizations.delegate,
           GlobalWidgetsLocalizations.delegate,
         ],
+        builder: languageController == null
+            ? null
+            : (BuildContext context, Widget? app) => LanguageControllerScope(
+                controller: languageController!,
+                child: AppStringsScope(
+                  strings: languageController!.strings,
+                  child: app ?? const SizedBox.shrink(),
+                ),
+              ),
         home: DashboardPage(
           controller: dashboardController,
           accountController: accountController,
         ),
-        theme: AppTheme.light(seedColor: accentColor, monochrome: monochrome),
-        darkTheme: AppTheme.dark(
-          seedColor: accentColor,
-          monochrome: monochrome,
-        ),
-        themeMode: switch (dashboardController.settings.lightingMode) {
-          AppLightingMode.device => ThemeMode.system,
-          AppLightingMode.light => ThemeMode.light,
-          AppLightingMode.dark => ThemeMode.dark,
-        },
+        theme: themes.theme,
+        darkTheme: themes.darkTheme,
+        highContrastTheme: themes.highContrastTheme,
+        highContrastDarkTheme: themes.highContrastDarkTheme,
+        themeMode: themes.themeMode,
         title: 'Subconscious',
       );
     },

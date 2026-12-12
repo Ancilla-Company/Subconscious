@@ -406,6 +406,174 @@ final class ModelInfo {
   );
 }
 
+/// Where an on-device speech model is in its download.
+enum LocalSpeechModelState {
+  notInstalled,
+  downloading,
+  extracting,
+  ready,
+  error;
+
+  static LocalSpeechModelState parse(Object? value) => switch (value) {
+    'downloading' => LocalSpeechModelState.downloading,
+    'extracting' => LocalSpeechModelState.extracting,
+    'ready' => LocalSpeechModelState.ready,
+    'error' => LocalSpeechModelState.error,
+    _ => LocalSpeechModelState.notInstalled,
+  };
+}
+
+/// A speech-to-text model the engine can download and run on this machine.
+final class LocalSpeechModel {
+  const LocalSpeechModel({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.sizeBytes,
+    required this.state,
+    this.progress = 0,
+    this.error,
+    this.isCustom = false,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+
+  /// Added to the engine's speech models folder by hand, so there is nothing to
+  /// download and the engine will not delete it.
+  final bool isCustom;
+
+  /// The size of the download.
+  final int sizeBytes;
+  final LocalSpeechModelState state;
+
+  /// 0 to 1 while downloading.
+  final double progress;
+  final String? error;
+
+  bool get isReady => state == LocalSpeechModelState.ready;
+  bool get isBusy =>
+      state == LocalSpeechModelState.downloading ||
+      state == LocalSpeechModelState.extracting;
+
+  factory LocalSpeechModel.fromJson(Map<String, dynamic> json) =>
+      LocalSpeechModel(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        description: (json['description'] as String?) ?? '',
+        sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+        state: LocalSpeechModelState.parse(json['state']),
+        progress: ((json['progress'] as num?) ?? 0).toDouble().clamp(0.0, 1.0),
+        error: json['error'] as String?,
+        isCustom: json['custom'] == true,
+      );
+}
+
+/// The engine's on-device speech models and which one dictation uses.
+final class LocalSpeechState {
+  const LocalSpeechState({
+    required this.available,
+    required this.selectedId,
+    required this.models,
+    this.directory,
+  });
+
+  /// False when this engine cannot run local models at all.
+  final bool available;
+
+  /// The engine's speech models folder: models put there appear in [models].
+  final String? directory;
+  final String? selectedId;
+  final List<LocalSpeechModel> models;
+
+  LocalSpeechModel? get selected {
+    for (final LocalSpeechModel model in models) {
+      if (model.id == selectedId) return model;
+    }
+    return null;
+  }
+
+  bool get isBusy => models.any((LocalSpeechModel model) => model.isBusy);
+
+  factory LocalSpeechState.fromJson(Map<String, dynamic> json) =>
+      LocalSpeechState(
+        available: json['available'] == true,
+        directory: json['directory'] as String?,
+        selectedId: json['selectedId'] as String?,
+        models: <LocalSpeechModel>[
+          for (final Object? item
+              in (json['models'] as List?) ?? const <Object?>[])
+            if (item is Map)
+              LocalSpeechModel.fromJson(item.cast<String, dynamic>()),
+        ],
+      );
+}
+
+/// The system-wide dictation shortcut (`/api/v1/audio/shortcut`): the engine
+/// watches [shortcut] in every app while [enabled]. [available] is false where
+/// it cannot (a server, Wayland, missing libraries); [reason] says why.
+final class DictationShortcutSettings {
+  const DictationShortcutSettings({
+    required this.enabled,
+    required this.active,
+    required this.available,
+    required this.shortcut,
+    this.reason,
+  });
+
+  final bool enabled;
+
+  /// The engine is listening right now.
+  final bool active;
+  final bool available;
+  final String shortcut;
+  final String? reason;
+
+  factory DictationShortcutSettings.fromJson(Map<String, dynamic> json) =>
+      DictationShortcutSettings(
+        enabled: json['enabled'] == true,
+        active: json['active'] == true,
+        available: json['available'] == true,
+        shortcut: (json['shortcut'] as String?) ?? 'Ctrl+Shift+Space',
+        reason: json['reason'] as String?,
+      );
+}
+
+/// The meeting note taker's switch (`/api/v1/meetings/settings`).
+///
+/// [available] is false until a speech-to-text model can be used (an
+/// on-device model that is selected and downloaded, or a configured model that
+/// can transcribe) and a microphone exists; [reason] then says why.
+final class MeetingNotesSettings {
+  const MeetingNotesSettings({
+    required this.enabled,
+    required this.available,
+    this.reason,
+    this.model,
+    this.state = 'idle',
+  });
+
+  final bool enabled;
+  final bool available;
+  final String? reason;
+
+  /// The speech-to-text model the note taker uses, when there is one.
+  final String? model;
+
+  /// idle, detected, recording, saving, saved or error.
+  final String state;
+
+  factory MeetingNotesSettings.fromJson(Map<String, dynamic> json) =>
+      MeetingNotesSettings(
+        enabled: json['enabled'] == true,
+        available: json['available'] == true,
+        reason: json['reason'] as String?,
+        model: json['model'] as String?,
+        state: (json['state'] as String?) ?? 'idle',
+      );
+}
+
 final class AppStateEntry {
   const AppStateEntry({
     required this.key,

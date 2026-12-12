@@ -1,4 +1,6 @@
 import 'package:core_business_logic/core_business_logic.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
+
 
 /// Why [fileName] cannot be attached to a message for [model], or null when
 /// it can.
@@ -23,22 +25,35 @@ String? attachmentProblem({
   bool canTranscribe = false,
 }) {
   final InputMode mode = InputMode.forMediaType(mediaType);
-  final String who = modelName ?? 'the selected model';
+  final String who = modelName ?? trs('chat.attach.selectedModel', 'the selected model');
   switch (mode) {
     case InputMode.text:
     case InputMode.document:
       return null;
     case InputMode.video:
       if (model?.videoInput == true) return null;
-      return '$fileName: $who does not watch video. Pick a model that does, '
-          'or attach a text, document or audio file.';
+      return trs(
+        'chat.attach.noVideo',
+        '{file}: {model} does not watch video. Pick a model that does, '
+            'or attach a text, document or audio file.',
+        args: <String, Object?>{'file': fileName, 'model': who},
+      );
     case InputMode.audio:
       if (model?.audioInput != false || canTranscribe) return null;
-      return '$fileName: $who does not listen to audio and no speech-to-text '
-          'model is set up. Add one in Settings, or pick a model that does.';
+      return trs(
+        'chat.attach.noAudio',
+        '{file}: {model} does not listen to audio and no speech-to-text '
+            'model is set up. Add one in Settings, or pick a model that does.',
+        args: <String, Object?>{'file': fileName, 'model': who},
+      );
     case InputMode.image:
       if (model?.vision != false) return null;
-      return '$fileName: $who does not read images. Pick a model that does, '
-          'or attach a text or document file.';
+      return trs(
+        'chat.attach.noImage',
+        '{file}: {model} does not read images. Pick a model that does, '
+            'or attach a text or document file.',
+        args: <String, Object?>{'file': fileName, 'model': who},
+      );
+
   }
 }

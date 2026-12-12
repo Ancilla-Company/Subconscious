@@ -146,8 +146,13 @@ def tool_call_event(
     error: str | None = None,
     title: str | None = None,
     operation: str | None = None,
+    changes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build one ``tool.call`` event. Optional fields are left out when not known."""
+    """Build one ``tool.call`` event. Optional fields are left out when not known.
+
+    ``changes`` is the text-file change the call made (see ``file_changes``); it is carried
+    next to, not inside, ``output`` so it is neither truncated with it nor sent to the model.
+    """
     event: dict[str, Any] = {
         "type": EVENT_TYPE,
         "tool_call_id": tool_call_id,
@@ -168,4 +173,6 @@ def tool_call_event(
             event["output_truncated"] = True
     if error:
         event["error"] = error
+    if changes:
+        event["changes"] = changes
     return event

@@ -19,7 +19,9 @@ The ``tool`` message content is JSON::
     {"v": 2, "toolCallId", "toolName", "title", "kind", "status", "input"?, "output"?, "error"?,
      "approval": "approved" | "denied" | "not_required", "approvalAt"?, "durationMs"?,
      "steps"?: [{"id", "kind", "text"?, "title"?, "tool_kind"?, "status"?}],
-     "inputTruncated"?, "outputTruncated"?}
+     "inputTruncated"?, "outputTruncated"?,
+     "changes"?: {"path", "op": "modified" | "created" | "deleted", "diff", "added", "removed",
+                  "truncated"}}      (text-file edits only; see ``file_changes``)
 
 Older turns stored ``{"toolName", "output" | "input", "outcome" | "approval"}`` (no ``v``).
 """
@@ -73,6 +75,7 @@ class _Call:
     arguments_truncated: bool = False
     output: Any = None
     output_truncated: bool = False
+    changes: dict[str, Any] | None = None
     error: str | None = None
     steps: dict[str, dict[str, Any]] = field(default_factory=dict)
     stored: bool = False
@@ -157,6 +160,8 @@ class TurnLog:
         if "output" in event:
             call.output = event["output"]
             call.output_truncated = bool(event.get("output_truncated"))
+        if isinstance(event.get("changes"), dict):
+            call.changes = event["changes"]
         if call.status in TERMINAL_STATUSES:
             await self._store_call(call)
 
@@ -213,6 +218,8 @@ class TurnLog:
             record["output"] = call.output
             if call.output_truncated:
                 record["outputTruncated"] = True
+        if call.changes:
+            record["changes"] = call.changes
         if call.error:
             record["error"] = call.error
         elif call.status == FAILED:

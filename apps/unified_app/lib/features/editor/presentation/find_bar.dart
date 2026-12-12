@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 
+import 'editor_announce.dart';
 import 'find_model.dart';
 
 /// The find and replace bar shown over a text editor.
@@ -70,6 +73,7 @@ final class _EditorFindBarState extends State<EditorFindBar> {
 
   @override
   void dispose() {
+    _announceTimer?.cancel();
     widget.model.removeListener(_onModelChanged);
     widget.queryFocus.removeListener(_onQueryFocus);
     _query.dispose();
@@ -77,7 +81,53 @@ final class _EditorFindBarState extends State<EditorFindBar> {
     super.dispose();
   }
 
+  Timer? _announceTimer;
+  String _announced = '';
+
+  String _summary() {
+    final FindModel model = widget.model;
+    if (model.error != null) {
+      return context.tr('editor.find.invalidPattern', 'Invalid pattern');
+    }
+    if (model.query.isEmpty) return '';
+    if (model.matches.isEmpty) {
+      return context.tr('editor.find.noResults', 'No results');
+    }
+    return context.tr(
+      'editor.find.position',
+      '{current} of {total}{more}',
+      args: <String, Object?>{
+        'current': model.current + 1,
+        'total': model.matches.length,
+        'more': model.capped ? '+' : '',
+      },
+    );
+  }
+
+  /// Says the match count about 400 ms after the search settles.
+  void _scheduleAnnouncement() {
+    _announceTimer?.cancel();
+    _announceTimer = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted) return;
+      final String summary = _summary();
+      if (summary.isEmpty || summary == _announced) return;
+      _announced = summary;
+      final FindModel model = widget.model;
+      announceToScreenReader(
+        context,
+        model.error != null || model.matches.isEmpty
+            ? summary
+            : context.tr(
+                'editor.find.matchAnnouncement',
+                'Match {summary}',
+                args: <String, Object?>{'summary': summary},
+              ),
+      );
+    });
+  }
+
   void _onModelChanged() {
+    _scheduleAnnouncement();
     // The editor fills the query from the selection; mirror it in the field.
     if (_query.text != widget.model.query) {
       _query.value = TextEditingValue(
@@ -134,170 +184,103 @@ final class _EditorFindBarState extends State<EditorFindBar> {
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme colors = Theme.of(context).colorScheme;
     final FindModel model = widget.model;
-    final String summary;
-    if (model.error != null) {
-      summary = 'Invalid pattern';
-    } else if (model.query.isEmpty) {
-      summary = '';
-    } else if (model.matches.isEmpty) {
-      summary = 'No results';
-    } else {
-      summary =
-          '${model.current + 1} of ${model.matches.length}${model.capped ? '+' : ''}';
-    }
-    return Theme(
-      data: appFormTheme(context),
-      child: CallbackShortcuts(
-        bindings: <ShortcutActivator, VoidCallback>{
-          const SingleActivator(LogicalKeyboardKey.enter): () =>
-              _step(forward: true),
-          const SingleActivator(LogicalKeyboardKey.enter, shift: true): () =>
-              _step(forward: false),
-          const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
-        },
-        child: Material(
-          elevation: 4,
-          color: colors.surfaceContainerHigh,
-          borderRadius: AppRadii.standard,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+    final String summary = _summary();
+    return AppFloatingSearchBar(
+      controller: _query,
+      focusNode: widget.queryFocus,
+      hintText: context.tr('editor.find.hint', 'Find'),
+      onChanged: (String value) => _configure(query: value),
+      onNext: () => _step(forward: true),
+      onPrevious: () => _step(forward: false),
+      onClose: widget.onClose,
+      closeTooltip: context.tr('editor.find.close', 'Close (Esc)'),
+      leading: AppIconButton(
+        icon: model.replaceVisible
+            ? FluentIcons.chevron_down_20_regular
+            : FluentIcons.chevron_right_20_regular,
+        tooltip: model.replaceVisible
+            ? context.tr('editor.find.hideReplace', 'Hide replace')
+            : context.tr('editor.find.showReplace', 'Show replace'),
+        onPressed: model.toggleReplace,
+      ),
+      toggles: <Widget>[
+        AppTextToggle(
+          label: 'Aa',
+          tooltip: context.tr('editor.find.matchCase', 'Match case'),
+          selected: model.caseSensitive,
+          onPressed: () => _configure(caseSensitive: !model.caseSensitive),
+        ),
+        AppTextToggle(
+          label: 'ab',
+          tooltip: context.tr('editor.find.wholeWord', 'Whole word'),
+          selected: model.wholeWord,
+          underline: true,
+          onPressed: () => _configure(wholeWord: !model.wholeWord),
+        ),
+        AppTextToggle(
+          label: '.*',
+          tooltip: context.tr(
+            'editor.find.useRegex',
+            'Use regular expression',
+          ),
+          selected: model.useRegex,
+          onPressed: () => _configure(useRegex: !model.useRegex),
+        ),
+      ],
+      status: summary,
+      statusSemanticLabel: summary.isEmpty
+          ? null
+          : context.tr(
+              'editor.find.resultsLabel',
+              'Find results: {summary}',
+              args: <String, Object?>{'summary': summary},
+            ),
+      statusIsError: model.error != null,
+      below: model.replaceVisible
+          ? Padding(
+              // Under the field: past the 32 px chevron and the 4 px gap.
+              padding: const EdgeInsets.only(top: 4, left: 36),
+              child: Row(
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      AppIconButton(
-                        icon: model.replaceVisible
-                            ? FluentIcons.chevron_down_20_regular
-                            : FluentIcons.chevron_right_20_regular,
-                        tooltip: model.replaceVisible
-                            ? 'Hide replace'
-                            : 'Show replace',
-
-                        onPressed: model.toggleReplace,
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
+                  Expanded(
+                    child: CallbackShortcuts(
+                      bindings: <ShortcutActivator, VoidCallback>{
+                        const SingleActivator(LogicalKeyboardKey.enter):
+                            widget.onReplace,
+                      },
+                      child: Semantics(
+                        label: context.tr('editor.find.replaceWith', 'Replace with'),
                         child: AppTextField(
-                          controller: _query,
-                          focusNode: widget.queryFocus,
-                          hintText: 'Find',
+                          controller: _replacement,
+                          hintText: context.tr('editor.find.replaceHint', 'Replace'),
                           height: 32,
-                          onChanged: (String value) => _configure(query: value),
-                          // Enter steps to the next match; focus stays here.
+                          onChanged: widget.model.setReplacement,
                           onEditingComplete: () {},
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      AppTextToggle(
-                        label: 'Aa',
-                        tooltip: 'Match case',
-                        selected: model.caseSensitive,
-                        onPressed: () =>
-                            _configure(caseSensitive: !model.caseSensitive),
-                      ),
-                      AppTextToggle(
-                        label: 'ab',
-                        tooltip: 'Whole word',
-                        selected: model.wholeWord,
-                        underline: true,
-                        onPressed: () =>
-                            _configure(wholeWord: !model.wholeWord),
-                      ),
-                      AppTextToggle(
-                        label: '.*',
-                        tooltip: 'Regular expression',
-                        selected: model.useRegex,
-                        onPressed: () => _configure(useRegex: !model.useRegex),
-                      ),
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 56),
-                        child: Text(
-                          summary,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: model.error != null
-                                    ? colors.error
-                                    : colors.onSurfaceVariant,
-                              ),
-                        ),
-                      ),
-                      AppIconButton(
-                        icon: FluentIcons.arrow_up_20_regular,
-                        tooltip: 'Previous match (Shift+Enter)',
-
-                        onPressed: () => _step(forward: false),
-                      ),
-                      AppIconButton(
-                        icon: FluentIcons.arrow_down_20_regular,
-                        tooltip: 'Next match (Enter)',
-
-                        onPressed: () => _step(forward: true),
-                      ),
-                      AppIconButton(
-                        icon: FluentIcons.dismiss_20_regular,
-                        tooltip: 'Close (Esc)',
-
-                        onPressed: widget.onClose,
-                      ),
-                    ],
-                  ),
-                  if (model.replaceVisible)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6, left: 32),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: CallbackShortcuts(
-                              bindings: <ShortcutActivator, VoidCallback>{
-                                const SingleActivator(
-                                  LogicalKeyboardKey.enter,
-                                ): widget.onReplace,
-                              },
-                              child: AppTextField(
-                                controller: _replacement,
-                                hintText: 'Replace',
-                                height: 32,
-                                onChanged: widget.model.setReplacement,
-                                onEditingComplete: () {},
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          SizedBox(
-                            height: 32,
-                            child: TextButton(
-                              onPressed: model.matches.isEmpty
-                                  ? null
-                                  : widget.onReplace,
-                              child: const Text('Replace'),
-                            ),
-                          ),
-                          SizedBox(
-                            height: 32,
-                            child: TextButton(
-                              onPressed: model.matches.isEmpty
-                                  ? null
-                                  : widget.onReplaceAll,
-                              child: const Text('All'),
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
+                  ),
+                  const SizedBox(width: 4),
+                  SizedBox(
+                    height: 32,
+                    child: TextButton(
+                      onPressed: model.matches.isEmpty ? null : widget.onReplace,
+                      child: Text(context.tr('editor.find.replace', 'Replace')),
+                    ),
+                  ),
+                  SizedBox(
+                    height: 32,
+                    child: TextButton(
+                      onPressed:
+                          model.matches.isEmpty ? null : widget.onReplaceAll,
+                      child: Text(context.tr('editor.find.replaceAll', 'All')),
+                    ),
+                  ),
                 ],
               ),
-            ),
-          ),
-        ),
-      ),
+            )
+          : null,
     );
   }
 }

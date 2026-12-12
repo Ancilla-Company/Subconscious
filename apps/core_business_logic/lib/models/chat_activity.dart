@@ -46,6 +46,57 @@ final class ToolStep {
   }
 }
 
+/// What a tool call changed in one text file, as the engine recorded it when
+/// the call ran (see the engine's `file_changes`). It stays what that call did,
+/// even after the file changed again.
+final class FileChange {
+  const FileChange({
+    required this.path,
+    required this.op,
+    required this.diff,
+    this.added = 0,
+    this.removed = 0,
+    this.truncated = false,
+  });
+
+  /// The file's path on the engine's machine, usually absolute.
+  final String path;
+
+  /// `modified`, `created` or `deleted`.
+  final String op;
+
+  /// A unified diff: `@@` hunks of ` `, `-` and `+` lines, no file header.
+  final String diff;
+
+  /// Lines added and removed by the whole change, also when [diff] was cut.
+  final int added;
+  final int removed;
+
+  /// True when [diff] was cut short because the change was too large.
+  final bool truncated;
+
+  bool get isCreated => op == 'created';
+  bool get isDeleted => op == 'deleted';
+
+  static FileChange? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final Object? path = raw['path'];
+    final Object? diff = raw['diff'];
+    if (path is! String || path.isEmpty || diff is! String) return null;
+    int count(String key) =>
+        raw[key] is num ? (raw[key] as num).toInt() : 0;
+    final Object? op = raw['op'];
+    return FileChange(
+      path: path,
+      op: op is String && op.isNotEmpty ? op : 'modified',
+      diff: diff,
+      added: count('added'),
+      removed: count('removed'),
+      truncated: raw['truncated'] == true,
+    );
+  }
+}
+
 /// A tool call as the chat shows it: live (from `chat.tool_call` frames) or
 /// stored (a `tool` message in the thread).
 final class ToolCallInfo {
@@ -63,7 +114,21 @@ final class ToolCallInfo {
     this.durationMs,
     this.steps = const <ToolStep>[],
     this.legacy = false,
+    this.changes,
   });
+
+  /// Tools that write, create or delete one file. Their calls offer "Show
+  /// changes"; when no [changes] were recorded (older history) the offer is
+  /// shown as unavailable.
+  static const Set<String> fileEditTools = <String>{
+    'write_filesystem_file',
+    'create_filesystem_file',
+    'delete_filesystem_path',
+    'replace_in_file',
+    'create_file',
+    'write_file',
+    'edit_file',
+  };
 
   final String toolCallId;
   final String toolName;
@@ -88,6 +153,30 @@ final class ToolCallInfo {
   /// True for records stored before tool calls were logged in full.
   final bool legacy;
 
+  /// The text-file change this call made, when the engine recorded one.
+  final FileChange? changes;
+
+  /// Whether this call edited a file: it recorded a change, or it is a
+  /// [fileEditTools] call that completed.
+  bool get isFileEdit =>
+      changes != null ||
+      (status == 'completed' &&
+          fileEditTools.contains(toolName.split('__').last));
+
+  /// The file this call edited: the recorded path, else the `path` argument.
+  String? get editedPath {
+    final FileChange? change = changes;
+    if (change != null) return change.path;
+    final Object? arguments = this.arguments;
+    if (arguments is Map) {
+      for (final String key in const <String>['path', 'file', 'filename']) {
+        final Object? value = arguments[key];
+        if (value is String && value.trim().isNotEmpty) return value;
+      }
+    }
+    return null;
+  }
+
   bool get isFinished =>
       status == 'completed' || status == 'failed' || status == 'interrupted';
   bool get isWaitingForApproval => status == 'pending' && approval == null;
@@ -101,6 +190,7 @@ final class ToolCallInfo {
     String? error,
     String? approval,
     List<ToolStep>? steps,
+    FileChange? changes,
   }) => ToolCallInfo(
     toolCallId: toolCallId,
     toolName: toolName,
@@ -115,6 +205,7 @@ final class ToolCallInfo {
     durationMs: durationMs,
     steps: steps ?? this.steps,
     legacy: legacy,
+    changes: changes ?? this.changes,
   );
 
   /// This call with [step] added, or replacing the step that has its id.
@@ -156,6 +247,7 @@ final class ToolCallInfo {
       arguments: data['arguments'],
       output: data['output'],
       error: text('error'),
+      changes: FileChange.tryParse(data['changes']),
     );
   }
 
@@ -195,6 +287,7 @@ final class ToolCallInfo {
             for (final Object? raw in record['steps'] as List<Object?>)
               if (ToolStep.tryParse(raw) case final ToolStep step) step,
         ],
+        changes: FileChange.tryParse(record['changes']),
       );
     }
     // Older records: {toolName, output, outcome} or {toolName, input, approval}.

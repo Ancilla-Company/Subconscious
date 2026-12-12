@@ -7,12 +7,12 @@ import 'package:flutter/widgets.dart';
 /// spacing. The text itself is not touched, so offsets, selection and the saved
 /// bytes stay exactly as they are.
 ///
-/// Every tab is [columns] spaces wide. It is not a tab stop, so a tab in the
-/// middle of a line moves the text after it by the same amount as one that
-/// starts the line.
+/// Every tab is [columns] spaces wide (4 unless the editor says otherwise). It
+/// is not a tab stop, so a tab in the middle of a line moves the text after it
+/// by the same amount as one that starts the line.
 abstract final class TabDisplay {
-  /// How many columns a tab character is drawn across.
-  static const int columns = 4;
+  /// How many columns a tab character is drawn across by default.
+  static const int defaultColumns = 4;
 
   static final Map<String, double> _spacing = <String, double>{};
 
@@ -28,9 +28,9 @@ abstract final class TabDisplay {
 
   /// The letter spacing that makes a tab in the middle of a line as wide as
   /// [columns] spaces in [style].
-  static double letterSpacing(TextStyle style) {
+  static double letterSpacing(TextStyle style, {int columns = defaultColumns}) {
     final String key =
-        '${style.fontFamily}|${style.fontSize}|${style.fontWeight}|'
+        '$columns|${style.fontFamily}|${style.fontSize}|${style.fontWeight}|'
         '${style.fontStyle}|${style.fontFamilyFallback?.join(',')}';
     return _spacing.putIfAbsent(key, () {
       double width(String value) {
@@ -57,8 +57,10 @@ abstract final class TabDisplay {
   /// character. For a tab that starts a line the spacing it adds and the shift
   /// together add up to one and a half times the spacing, so two thirds of
   /// the middle-of-line value lands the text after it on the same column.
-  static double leadingLetterSpacing(TextStyle style) =>
-      letterSpacing(style) / 1.5;
+  static double leadingLetterSpacing(
+    TextStyle style, {
+    int columns = defaultColumns,
+  }) => letterSpacing(style, columns: columns) / 1.5;
 
   /// Appends [value] to [out], cutting each tab into its own widened span.
   ///
@@ -71,6 +73,7 @@ abstract final class TabDisplay {
     TextStyle? segment,
     TextStyle inherited, {
     required bool atLineStart,
+    int columns = defaultColumns,
   }) {
     if (!value.contains('\t')) {
       out.add(TextSpan(text: value, style: segment));
@@ -81,10 +84,10 @@ abstract final class TabDisplay {
         : inherited.merge(segment);
     final TextStyle ownStyle = segment ?? const TextStyle();
     final TextStyle middleTab = ownStyle.copyWith(
-      letterSpacing: letterSpacing(effective),
+      letterSpacing: letterSpacing(effective, columns: columns),
     );
     final TextStyle leadingTab = ownStyle.copyWith(
-      letterSpacing: leadingLetterSpacing(effective),
+      letterSpacing: leadingLetterSpacing(effective, columns: columns),
     );
     int start = 0;
     bool lineStart = atLineStart;
@@ -112,13 +115,17 @@ abstract final class TabDisplay {
   /// someone else, such as a syntax highlighter.
   ///
   /// The tree must start at the beginning of the text.
-  static TextSpan expand(TextSpan span, TextStyle inherited) =>
-      _expand(span, inherited, _LineCursor());
+  static TextSpan expand(
+    TextSpan span,
+    TextStyle inherited, {
+    int columns = defaultColumns,
+  }) => _expand(span, inherited, _LineCursor(), columns);
 
   static TextSpan _expand(
     TextSpan span,
     TextStyle inherited,
     _LineCursor cursor,
+    int columns,
   ) {
     final TextStyle effective = span.style == null
         ? inherited
@@ -128,7 +135,14 @@ abstract final class TabDisplay {
     final bool ownTabs = text != null && text.contains('\t');
     final List<InlineSpan> expanded = <InlineSpan>[];
     if (ownTabs) {
-      addText(expanded, text, null, effective, atLineStart: cursor.atLineStart);
+      addText(
+        expanded,
+        text,
+        null,
+        effective,
+        atLineStart: cursor.atLineStart,
+        columns: columns,
+      );
     }
     if (text != null && text.isNotEmpty) {
       cursor.atLineStart = endsLine(text.codeUnitAt(text.length - 1));
@@ -136,7 +150,7 @@ abstract final class TabDisplay {
     bool changed = ownTabs;
     for (final InlineSpan child in children ?? const <InlineSpan>[]) {
       if (child is TextSpan) {
-        final TextSpan next = _expand(child, effective, cursor);
+        final TextSpan next = _expand(child, effective, cursor, columns);
         changed = changed || !identical(next, child);
         expanded.add(next);
       } else {

@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../tokens/app_a11y.dart';
 import '../tokens/app_radii.dart';
 
 /// Visual size of an [AppIconButton].
 enum AppIconButtonSize {
-  /// 22 dp, for a control nested inside a 32 dp control, such as the close
-  /// button of a file tab sized to match the app's regular 32 dp buttons.
-  tiny(22),
+  /// 24 dp (the WCAG 2.2 AA minimum target), for a control nested inside a
+  /// 32 dp control, such as the close button of a file tab.
+  tiny(24),
 
   /// 24 dp, for a control inside another, slightly larger control.
   small(24),
@@ -33,7 +34,7 @@ ButtonStyle appIconButtonStyle(
   final ColorScheme colors = Theme.of(context).colorScheme;
   final double dimension = <double>[
     size.dimension,
-    minTouchTarget ?? 0,
+    AppA11y.touchTarget(context, minTouchTarget) ?? 0,
   ].reduce((double a, double b) => a > b ? a : b);
   return IconButton.styleFrom(
     // Outlined buttons sit beside form fields, so they take the field look:
@@ -73,8 +74,18 @@ final class AppIconButton extends StatelessWidget {
     this.outlined = false,
     this.foregroundColor,
     this.iconBuilder,
+    this.onLongPressStart,
+    this.onLongPressEnd,
     super.key,
   });
+
+  /// Press and hold: called when a hold is recognised (after the platform's
+  /// long-press delay) and when it is released, for hold-to-talk style
+  /// controls. A short press still calls [onPressed]. With either set, the
+  /// tooltip shows on hover only, so on touch screens the hold is not taken
+  /// by the tooltip. Ignored while the button is disabled.
+  final GestureLongPressStartCallback? onLongPressStart;
+  final GestureLongPressEndCallback? onLongPressEnd;
 
   /// Builds a custom glyph instead of drawing [icon] (for example a tinted SVG
   /// for a plugin's rail icon). It receives the resolved glyph colour and size
@@ -98,7 +109,8 @@ final class AppIconButton extends StatelessWidget {
   final bool selected;
   final AppIconButtonSize size;
 
-  /// Minimum width and height of the tappable area; null uses the [size].
+  /// Minimum width and height of the tappable area; null uses the [size], or
+  /// 48 dp on Android and 44 dp on iOS.
   final double? minTouchTarget;
 
   /// Glyph size. Null picks the kit default: 17 for an [outlined] button (it
@@ -121,7 +133,7 @@ final class AppIconButton extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final double dimension = <double>[
       size.dimension,
-      minTouchTarget ?? 0,
+      AppA11y.touchTarget(context, minTouchTarget) ?? 0,
     ].reduce((double a, double b) => a > b ? a : b);
     final double glyph = iconSize ?? (outlined ? 17 : 20);
     final Color resolvedColor =
@@ -132,12 +144,15 @@ final class AppIconButton extends StatelessWidget {
             ? colors.onSecondaryContainer
             : colors.onSurfaceVariant);
     Widget glyphFor(bool isSelected) {
-      if (busy) return _spinner(glyph);
+      if (busy) return _spinner(context, glyph);
       if (iconBuilder != null) return iconBuilder!(resolvedColor, glyph);
       return Icon(isSelected ? (selectedIcon ?? icon) : icon, size: glyph);
     }
 
-    return SizedBox.square(
+    final bool holdable =
+        (onLongPressStart != null || onLongPressEnd != null) &&
+        onPressed != null;
+    final Widget button = SizedBox.square(
       dimension: dimension,
       child: IconButton(
         constraints: BoxConstraints.tightFor(
@@ -146,7 +161,8 @@ final class AppIconButton extends StatelessWidget {
         ),
         padding: EdgeInsets.zero,
         isSelected: selected,
-        tooltip: tooltip,
+        // A holdable button draws its tooltip below, hover-only.
+        tooltip: holdable ? null : tooltip,
         onPressed: onPressed,
         icon: glyphFor(false),
         selectedIcon: glyphFor(true),
@@ -175,10 +191,31 @@ final class AppIconButton extends StatelessWidget {
         ),
       ),
     );
+    // IconButton does not report its selected state; toggles (word wrap, view
+    // mode) must announce as selected.
+    final Widget semantic = selected
+        ? Semantics(selected: true, child: button)
+        : button;
+    if (!holdable) return semantic;
+    // The button's own tap recogniser takes a short press; this long-press
+    // recogniser wins once the press is held, and the tap is then dropped.
+    return Tooltip(
+      message: tooltip,
+      triggerMode: TooltipTriggerMode.manual,
+      child: GestureDetector(
+        onLongPressStart: onLongPressStart,
+        onLongPressEnd: onLongPressEnd,
+        child: semantic,
+      ),
+    );
   }
 
-  Widget _spinner(double glyph) => SizedBox.square(
-    dimension: glyph - 6,
-    child: const CircularProgressIndicator(strokeWidth: 2),
-  );
+  /// A spinner, or a static glyph when the system asks for reduced motion.
+  Widget _spinner(BuildContext context, double glyph) =>
+      AppA11y.reduceMotion(context)
+      ? Icon(Icons.hourglass_top, size: glyph - 4)
+      : SizedBox.square(
+          dimension: glyph - 6,
+          child: const CircularProgressIndicator(strokeWidth: 2),
+        );
 }

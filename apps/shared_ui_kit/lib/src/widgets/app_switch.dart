@@ -1,3 +1,4 @@
+import '../tokens/app_a11y.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../tokens/app_radii.dart';
@@ -77,7 +78,7 @@ final class AppSwitch extends StatelessWidget {
             height: compact ? 32 : 48,
             child: Center(
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: AppA11y.motion(context, const Duration(milliseconds: 150)),
                 width: track.width,
                 height: track.height,
                 padding: const EdgeInsets.all(4),
@@ -86,12 +87,12 @@ final class AppSwitch extends StatelessWidget {
                   borderRadius: AppRadii.standard,
                 ),
                 child: AnimatedAlign(
-                  duration: const Duration(milliseconds: 150),
+                  duration: AppA11y.motion(context, const Duration(milliseconds: 150)),
                   alignment: value
                       ? Alignment.centerRight
                       : Alignment.centerLeft,
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
+                    duration: AppA11y.motion(context, const Duration(milliseconds: 150)),
                     width: thumb,
                     height: thumb,
                     decoration: BoxDecoration(

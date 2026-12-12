@@ -9,7 +9,9 @@
 
 #include <flutter/standard_method_codec.h>
 
+#include "clipboard_image.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "island_window.h"
 #include "single_instance.h"
 #include "windows_firewall.h"
 
@@ -76,6 +78,10 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
 
+  // The floating meeting recorder island: its own window.
+  island_host_ =
+      std::make_unique<IslandHost>(flutter_controller_->engine()->messenger());
+
   window_frame_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
@@ -111,6 +117,31 @@ bool FlutterWindow::OnCreate() {
         SetFrameAppearance(ColorRefFromArgb(*border_color),
                            ColorRefFromArgb(*caption_color), *use_dark_mode);
         result->Success();
+      });
+
+  clipboard_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "company.ancilla.subconscious/clipboard",
+          &flutter::StandardMethodCodec::GetInstance());
+  clipboard_channel_->SetMethodCallHandler(
+      [this](const auto& method_call, auto result) {
+        if (method_call.method_name() != "readImage") {
+          result->NotImplemented();
+          return;
+        }
+        ClipboardImage image;
+        if (!ReadClipboardImage(GetHandle(), &image)) {
+          // No image (or text wins): the Dart side falls back to text paste.
+          result->Success();
+          return;
+        }
+        result->Success(flutter::EncodableValue(flutter::EncodableMap{
+            {flutter::EncodableValue("bytes"),
+             flutter::EncodableValue(std::move(image.bytes))},
+            {flutter::EncodableValue("mediaType"),
+             flutter::EncodableValue(image.media_type)},
+        }));
       });
 
   firewall_channel_ =
@@ -194,7 +225,9 @@ void FlutterWindow::OnDestroy() {
     pending_firewall_result_.reset();
   }
   firewall_channel_.reset();
+  clipboard_channel_.reset();
   window_frame_channel_.reset();
+  island_host_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

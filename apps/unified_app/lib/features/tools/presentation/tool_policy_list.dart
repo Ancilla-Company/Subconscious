@@ -85,8 +85,11 @@ final class _ToolPolicyListState extends State<ToolPolicyList> {
         widget.catalog?.builtin ??
         const <String, List<BuiltinToolCatalogEntry>>{};
     return AppSectionCard(
-      title: 'Builtin Tools',
-      subtitle: 'Enable tools provided by the engine.',
+      title: context.tr('tools.policy.builtin.title', 'Builtin Tools'),
+      subtitle: context.tr(
+        'tools.policy.builtin.subtitle',
+        'Enable tools provided by the engine.',
+      ),
       margin: EdgeInsets.zero,
       expandable: true,
       initiallyExpanded: widget.builtinInitiallyExpanded,
@@ -94,13 +97,21 @@ final class _ToolPolicyListState extends State<ToolPolicyList> {
       trailing: AppSwitch(
         value: widget.builtinEnabled,
         onChanged: widget.editable ? widget.onBuiltinEnabled : null,
-        semanticLabel: 'Enable built-in tools',
+        semanticLabel: context.tr(
+          'tools.policy.builtin.enableSemantic',
+          'Enable built-in tools',
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (groups.isEmpty)
-            const _EmptyNote('No built-in tools are available.'),
+            _EmptyNote(
+              context.tr(
+                'tools.policy.builtin.empty',
+                'No built-in tools are available.',
+              ),
+            ),
           for (final MapEntry<String, List<BuiltinToolCatalogEntry>> group
               in groups.entries)
             _buildGroup(group.key, group.value),
@@ -129,7 +140,11 @@ final class _ToolPolicyListState extends State<ToolPolicyList> {
             onChanged: widget.editable && widget.builtinEnabled
                 ? (bool value) => widget.onGroupChanged(group, value)
                 : null,
-            semanticLabel: 'Enable $name tools',
+            semanticLabel: context.tr(
+              'tools.policy.group.enableSemantic',
+              'Enable {name} tools',
+              args: <String, Object?>{'name': name},
+            ),
           ),
           onTap: () => setState(() {
             if (!_openGroups.add(group)) _openGroups.remove(group);
@@ -168,7 +183,11 @@ final class _ToolPolicyListState extends State<ToolPolicyList> {
       trailing: AppSwitch(
         value: value,
         onChanged: enabled ? toggle : null,
-        semanticLabel: 'Enable $label',
+        semanticLabel: context.tr(
+          'tools.policy.tool.enableSemantic',
+          'Enable {name}',
+          args: <String, Object?>{'name': label},
+        ),
       ),
     );
   }
@@ -177,21 +196,32 @@ final class _ToolPolicyListState extends State<ToolPolicyList> {
     final List<ToolRegistryEntry> tools =
         widget.catalog?.configured ?? const <ToolRegistryEntry>[];
     return AppSectionCard(
-      title: 'Custom Tools',
-      subtitle: 'Configured tools are addressed by their stable registry ID.',
+      title: context.tr('tools.policy.custom.title', 'Custom Tools'),
+      subtitle: context.tr(
+        'tools.policy.custom.subtitle',
+        'Configured tools are addressed by their stable registry ID.',
+      ),
       margin: EdgeInsets.zero,
       expandable: true,
       initiallyExpanded: widget.configuredInitiallyExpanded,
       trailing: AppSwitch(
         value: widget.configuredEnabled,
         onChanged: widget.editable ? widget.onConfiguredEnabled : null,
-        semanticLabel: 'Enable custom tools',
+        semanticLabel: context.tr(
+          'tools.policy.custom.enableSemantic',
+          'Enable custom tools',
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (tools.isEmpty)
-            const _EmptyNote('No custom tools are configured.'),
+            _EmptyNote(
+              context.tr(
+                'tools.policy.custom.empty',
+                'No custom tools are configured.',
+              ),
+            ),
           for (final ToolRegistryEntry tool in tools)
             _buildConfiguredTool(tool),
         ],
@@ -215,7 +245,11 @@ final class _ToolPolicyListState extends State<ToolPolicyList> {
       trailing: AppSwitch(
         value: value,
         onChanged: enabled ? toggle : null,
-        semanticLabel: 'Enable $label',
+        semanticLabel: context.tr(
+          'tools.policy.tool.enableSemantic',
+          'Enable {name}',
+          args: <String, Object?>{'name': label},
+        ),
       ),
     );
   }

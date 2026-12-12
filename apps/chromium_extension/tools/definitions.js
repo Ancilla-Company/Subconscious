@@ -124,7 +124,9 @@ export const BROWSER_TOOLS = [
   {
     id: 'navigate',
     operation: 'update',
-    description: 'Navigate a tab to an http(s) URL and wait for it to load. Returns the final url and title.',
+    description:
+      'Navigate a tab to an http(s) URL and wait for it to load. Returns the final url and title. ' +
+      'Do not navigate a tab the user is using: first open your own with open_tab or open_window and pass its tab_id.',
     input_schema: obj({ tab_id: tab, url: { type: 'string', description: 'http:// or https:// URL.' } }, ['url']),
   },
   {
@@ -142,10 +144,24 @@ export const BROWSER_TOOLS = [
   {
     id: 'open_tab',
     operation: 'create',
-    description: 'Open a new tab (optionally at an http(s) URL) and wait for it to load.',
+    description:
+      'Open a new tab (optionally at an http(s) URL) and wait for it to load. Returns tab_id. ' +
+      'Start browser work here, in a tab of your own, rather than in the tab the user is looking at.',
     input_schema: obj({
       url: { type: 'string', description: 'http:// or https:// URL. Omit for a blank tab.' },
       active: { type: 'boolean', description: 'Focus the new tab (default true).' },
+    }),
+  },
+  {
+    id: 'open_window',
+    operation: 'create',
+    description:
+      'Open a new browser window (optionally at an http(s) URL) and wait for it to load. Returns tab_id and window_id. ' +
+      'Use it when the work should stay apart from the user\'s windows.',
+    input_schema: obj({
+      url: { type: 'string', description: 'http:// or https:// URL. Omit for a blank page.' },
+      focused: { type: 'boolean', description: 'Bring the window to the front (default true).' },
+      incognito: { type: 'boolean', description: 'Only works if the user allowed the extension in incognito.' },
     }),
   },
   {

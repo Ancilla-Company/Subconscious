@@ -9,6 +9,8 @@ coverage/
 .DS_Store
 *.env
 .ruff_cache/
+secrets/
+scripts/
 
 # Python engine
 __pycache__/

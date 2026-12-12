@@ -16,10 +16,17 @@ from pydantic_ai import ModelRetry, Tool, UnexpectedModelBehavior
 from urllib.parse import quote
 
 from subconscious_engine.approval import ApprovalConfig, classify_operation
+from subconscious_engine.desktop.service import DesktopService
+from subconscious_engine.desktop.tools import (
+    FORCED_APPROVAL, SESSION_GATED, SLUG as DESKTOP_SLUG, desktop_tool_entries,
+)
+from subconscious_engine.media.tool_media import MediaPolicy, shape_tool_result
+from subconscious_engine.rag.scope import WorkspaceAccessScope
 from subconscious_engine.services.rag_service import RagServiceError, WorkspaceRagService
 from subconscious_engine.services.workspace_files import WorkspaceFileService
 from subconscious_engine.tools.database_tools import database_tool_entries
 from subconscious_engine.tools.filesystem_tools import filesystem_tool_entries
+from subconscious_engine.tools.web_tools import web_tool_entries
 import logging
 _LOG = logging.getLogger(__name__)
 
@@ -51,6 +58,21 @@ class ToolContext:
     context_files: tuple[ContextFile, ...] = ()
     active_file: ContextFile | None = None
     attachments: tuple[ContextAttachment, ...] = ()
+    # Who is calling (a conversation here, or a hive peer) and what the model can take in. A
+    # desktop control session is bound to the principal; media decides if images are attached.
+    principal: str = ""
+    principal_label: str = ""
+    media: MediaPolicy = MediaPolicy()
+    # No human is present (a trigger run): tools that need one are not offered.
+    unattended: bool = False
+    # Directory allowlist resolved from workspace -> agent -> thread policy. Authorization,
+    # not a hint: RAG, graph and file-context tools must honour it, whatever the model asks.
+    scope: WorkspaceAccessScope = WorkspaceAccessScope()
+    # Linked accounts: the service that injects credentials, the running agent (None in a plain
+    # chat) and whether that agent may only use the connections it was granted.
+    connections: Any = None
+    agent_uuid: str | None = None
+    restrict_connections: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,9 +172,32 @@ def _harden(name: str, function: ToolFunction) -> ToolFunction:
     return hardened
 
 
+def _with_media(function: ToolFunction, policy: MediaPolicy) -> ToolFunction:
+    """Wrap a tool so a ``media`` list in its result becomes images the model can see.
+
+    Nothing changes for results without media, and a model that cannot see gets the text.
+    """
+    if inspect.iscoroutinefunction(function):
+        @functools.wraps(function)
+        async def shaped_async(*args: Any, **kwargs: Any) -> Any:
+            return shape_tool_result(await function(*args, **kwargs), policy)
+        return shaped_async
+
+    @functools.wraps(function)
+    def shaped(*args: Any, **kwargs: Any) -> Any:
+        result = function(*args, **kwargs)
+        if inspect.isawaitable(result):
+            async def settle() -> Any:
+                return shape_tool_result(await result, policy)
+            return settle()
+        return shape_tool_result(result, policy)
+    return shaped
+
+
 class ToolRegistry:
-    def __init__(self) -> None:
-        self._specs = self._build_specs()
+    def __init__(self, desktop: DesktopService | None = None) -> None:
+        self.desktop = desktop
+        self._specs = self._build_specs(desktop)
 
     @property
     def specs(self) -> tuple[ToolSpec, ...]:
@@ -187,32 +232,73 @@ class ToolRegistry:
             overrides: dict[str, Any] = overrides_value if isinstance(overrides_value, dict) else {}
             if overrides.get(spec.name, True) is False:
                 continue
-            tools.append(Tool(_harden(spec.name, spec.factory(context)), name=spec.name,
-                              description=spec.description,
-                              requires_approval=approval.requires(spec.name)))
+            if spec.slug == DESKTOP_SLUG and context.unattended:
+                continue  # controlling a screen needs a person to consent and to be able to stop it
+            function = _harden(spec.name, spec.factory(context))
+            if spec.slug == DESKTOP_SLUG:
+                function = _with_media(function, context.media)
+            if spec.name in FORCED_APPROVAL:
+                requires = True
+            elif spec.name in SESSION_GATED:
+                requires = False  # the user's approval of desktop_request_control covers these
+            else:
+                requires = approval.requires(spec.name)
+            tools.append(Tool(function, name=spec.name, description=spec.description,
+                              requires_approval=requires))
         return tools
 
     @staticmethod
-    def _build_specs() -> list[ToolSpec]:
+    def _build_specs(desktop: DesktopService | None = None) -> list[ToolSpec]:
         def plain(function: ToolFunction) -> Callable[[ToolContext], ToolFunction]:
             return lambda _: function
 
         def search_knowledge_tool(context: ToolContext) -> ToolFunction:
-            async def search_knowledge(query: str, mode: str = "hybrid",
-                                       limit: int = 8) -> Any:
+            async def search_knowledge(query: str, limit: int = 8, directory: str | None = None,
+                                       extensions: list[str] | None = None,
+                                       mode: str = "bm25") -> Any:
                 try:
                     async with context.database.session() as session:
                         return await context.rag.search(
-                            session, context.workspace_uuid, query, mode, limit)
+                            session, context.workspace_uuid, query, mode, limit,
+                            scope=context.scope, directory=directory, extensions=extensions)
                 except RagServiceError as error:
-                    # The embedding model is missing or RAG is otherwise unavailable for
-                    # this workspace. Report the failure as a tool result so the model can
-                    # recover and finish the turn, instead of raising and killing it.
+                    # Report the failure as a tool result so the model can recover and
+                    # finish the turn, instead of raising and killing it.
                     _LOG.warning(
                         "tools.registry.search_knowledge: RAG search unavailable; "
                         "returning an error result so the turn can continue", exc_info=True)
                     return {"status": "error", "error": str(error)}
             return search_knowledge
+
+        def search_knowledge_graph_tool(context: ToolContext) -> ToolFunction:
+            async def search_knowledge_graph(query: str, limit: int = 10, depth: int = 2,
+                                             directory: str | None = None) -> Any:
+                try:
+                    async with context.database.session() as session:
+                        return await context.rag.graph(
+                            session, context.workspace_uuid, query, scope=context.scope,
+                            directory=directory, depth=depth, limit=limit)
+                except RagServiceError as error:
+                    _LOG.warning("tools.registry.search_knowledge_graph: unavailable; "
+                                 "returning an error result so the turn can continue",
+                                 exc_info=True)
+                    return {"status": "error", "error": str(error)}
+            return search_knowledge_graph
+
+        def inspect_workspace_file_tool(context: ToolContext) -> ToolFunction:
+            async def inspect_workspace_file(path: str, root_index: int = 0, offset: int = 0,
+                                             max_chars: int = 40_000) -> Any:
+                try:
+                    async with context.database.session() as session:
+                        return await context.rag.inspect_file(
+                            session, context.workspace_uuid, root_index, path,
+                            scope=context.scope, offset=offset, max_chars=max_chars)
+                except RagServiceError as error:
+                    _LOG.warning("tools.registry.inspect_workspace_file: refused; "
+                                 "returning an error result so the turn can continue",
+                                 exc_info=True)
+                    return {"status": "error", "error": str(error)}
+            return inspect_workspace_file
 
         def list_context_files_tool(context: ToolContext) -> ToolFunction:
             def list_context_files() -> dict[str, Any]:
@@ -241,6 +327,9 @@ class ToolRegistry:
                     file = context.active_file
                 if file is None:
                     raise ValueError("The requested file is not in this turn's context.")
+                if not context.scope.allows(file.root_index, file.path):
+                    # A tagged or active file does not bypass the directory scope.
+                    raise ValueError("The requested file is not available in this scope.")
                 async with context.database.session() as session:
                     result = await WorkspaceFileService(session).read(
                         context.workspace_uuid, file.root_index, file.path
@@ -270,22 +359,6 @@ class ToolRegistry:
                 }
             return read_attachment
 
-        def replace_active_file_tool(context: ToolContext) -> ToolFunction:
-            async def replace_active_file(content: str) -> dict[str, Any]:
-                file = context.active_file
-                if file is None:
-                    raise ValueError("No active workspace file was supplied for this turn.")
-                async with context.database.session() as session:
-                    result = await WorkspaceFileService(session).write(
-                        context.workspace_uuid, file.root_index, file.path, content
-                    )
-                return {
-                    "status": "updated",
-                    **_file_summary(file),
-                    "characters": len(result.content),
-                }
-            return replace_active_file
-
         specs = [
             ToolSpec("time", "get_current_time", "Get the current time in an IANA timezone.",
                      plain(get_current_time)),
@@ -307,6 +380,7 @@ class ToolRegistry:
         ]
         specs.extend(ToolSpec(*entry) for entry in database_tool_entries())
         specs.extend(ToolSpec(*entry) for entry in filesystem_tool_entries())
+        specs.extend(ToolSpec(*entry) for entry in web_tool_entries())
         specs.extend([
             ToolSpec(
                 "workspace_files",
@@ -327,18 +401,35 @@ class ToolRegistry:
                 read_attachment_tool,
             ),
             ToolSpec(
-                "workspace_files",
-                "replace_active_file",
-                "Replace the complete contents of only the active workspace file.",
-                replace_active_file_tool,
+                "knowledge",
+                "search_knowledge",
+                "Search the workspace file tree and indexed file content with BM25. Matches file "
+                "paths and names, deterministic summaries and, for files whose content is indexed, "
+                "the text. Optionally restrict to a workspace-relative 'directory' or file "
+                "'extensions'. Each result says whether the file's content is indexed; when it is "
+                "not, use inspect_workspace_file to read it. Sensitive files return names only.",
+                search_knowledge_tool,
             ),
             ToolSpec(
                 "knowledge",
-                "search_knowledge",
-                "Search indexed workspace folders using keyword, vector, or hybrid retrieval; sensitive files return names only.",
-                search_knowledge_tool,
+                "search_knowledge_graph",
+                "Search the workspace knowledge graph: the directory tree and the relationships "
+                "between files and folders. Returns matching nodes with their connections. "
+                "Optionally restrict to a workspace-relative 'directory'.",
+                search_knowledge_graph_tool,
+            ),
+            ToolSpec(
+                "knowledge",
+                "inspect_workspace_file",
+                "Read the text of one workspace file by its workspace-relative path and "
+                "'root_index' (as returned by search_knowledge). Large files are returned in "
+                "pieces: use 'offset' and 'max_chars' and check 'truncated'. Sensitive files "
+                "are never read. Files you inspect often become searchable by content.",
+                inspect_workspace_file_tool,
             ),
         ])
+        # Only on a machine that can really be controlled (see subconscious_engine.desktop).
+        specs.extend(ToolSpec(*entry) for entry in desktop_tool_entries(desktop))
         return specs
 
 _BINARY: dict[type[Any], Callable[[float, float], float]] = {

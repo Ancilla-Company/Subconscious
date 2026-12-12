@@ -6,6 +6,8 @@ import '../tokens/app_radii.dart';
 import 'package:flutter/services.dart';
 
 import '../tokens/app_spacing.dart';
+import '../tokens/app_a11y.dart';
+import '../widgets/app_heading.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/chiclet_menu.dart';
 
@@ -142,8 +144,16 @@ final class AppTextField extends StatelessWidget {
         prefixIconConstraints: prefixIcon == null
             ? null
             : const BoxConstraints(minWidth: 32, minHeight: 32),
+        // A fixed-height field must draw its fill and border at [height]. A
+        // field is only as tall as its text plus its vertical padding, so the
+        // padding makes up the difference; with none the box is the text's
+        // line height and sits at the top of the [height] it was given, which
+        // looks shorter than the buttons beside it.
         contentPadding: fixedHeight
-            ? const EdgeInsets.symmetric(horizontal: 10)
+            ? EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: _verticalPaddingFor(context, height!),
+              )
             // A text area (multi-line) drops its right content padding so its
             // scrollbar sits flush against the field border. Single-line
             // fields keep the theme default.
@@ -153,13 +163,41 @@ final class AppTextField extends StatelessWidget {
       ),
     );
     final Widget sized = fixedHeight
-        ? SizedBox(height: height, child: field)
+        // Grows with the text scale rather than clipping larger text.
+        ? SizedBox(height: AppA11y.scaledHeight(context, height!), child: field)
         : field;
     if (label == null) return sized;
+    // The visible label is the field's accessible name: announced together
+    // with the input, not as a separate text node.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[AppFieldLabel(label!), sized],
+      children: <Widget>[
+        ExcludeSemantics(child: AppFieldLabel(label!)),
+        Semantics(label: label, child: sized),
+      ],
     );
+  }
+
+  /// The vertical padding that makes a one-line field [height] tall: what is
+  /// left of [height] once the text's line is taken out, split above and below.
+  static double _verticalPaddingFor(BuildContext context, double height) {
+    final ThemeData theme = Theme.of(context);
+    final TextStyle style =
+        (theme.useMaterial3
+            ? theme.textTheme.bodyLarge
+            : theme.textTheme.titleMedium) ??
+        const TextStyle(fontSize: 16);
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: 'M', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final double line = painter.height;
+    painter.dispose();
+    // A compact visual density takes 8 px off a field's vertical padding.
+    final double density = theme.visualDensity.baseSizeAdjustment.dy;
+    final double padding = (height - line - density) / 2;
+    return padding < 0 ? 0 : padding;
   }
 }
 
@@ -171,6 +209,7 @@ final class AppDropdown extends StatelessWidget {
     required this.options,
     required this.onChanged,
     this.enabled = true,
+    this.optionLabels,
     super.key,
   });
 
@@ -179,6 +218,11 @@ final class AppDropdown extends StatelessWidget {
   final List<String> options;
   final ValueChanged<String> onChanged;
   final bool enabled;
+
+  /// What to show for an option whose stored value is not what the user
+  /// should read (a translated name for `Light`). Options without an entry
+  /// show their own text; [value] and [onChanged] always use the option.
+  final Map<String, String>? optionLabels;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -189,7 +233,10 @@ final class AppDropdown extends StatelessWidget {
         value: options.contains(value) ? value : options.first,
         items: <DropdownMenuItem<String>>[
           for (final String option in options)
-            DropdownMenuItem<String>(value: option, child: Text(option)),
+            DropdownMenuItem<String>(
+              value: option,
+              child: Text(optionLabels?[option] ?? option),
+            ),
         ],
         onChanged: !enabled
             ? null
@@ -243,11 +290,16 @@ final class AppCompactDropdown<T> extends StatelessWidget {
     this.hint,
     this.padding = const EdgeInsets.symmetric(horizontal: 8),
     this.height = 32,
+    this.semanticLabel,
     super.key,
   });
 
   final T? value;
   final Widget? hint;
+
+  /// Screen-reader name of the dropdown (for example Indentation); the
+  /// current choice is announced as its value.
+  final String? semanticLabel;
 
   /// Horizontal inset around the label and chevron. Defaults to 8 dp on the
   /// left and right so the chevron never sits against the button's edge; the
@@ -262,8 +314,10 @@ final class AppCompactDropdown<T> extends StatelessWidget {
   final ValueChanged<T?>? onChanged;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: height,
+  Widget build(BuildContext context) => Semantics(
+    label: semanticLabel,
+    child: SizedBox(
+    height: AppA11y.scaledHeight(context, height),
     child: _SelectField<T>(
       value: value,
       hint: hint,
@@ -272,6 +326,7 @@ final class AppCompactDropdown<T> extends StatelessWidget {
       compact: true,
       padding: padding,
     ),
+  ),
   );
 }
 /// An on/off row in the app's form style.
@@ -348,26 +403,55 @@ final class AppFormError extends StatelessWidget {
   );
 }
 
-/// Heading for a form or settings page.
+/// Heading for a section of a form or settings page, announced as a heading
+/// of [level]. The default, 2, is a section under the panel title (level 1 is
+/// the panel's `AppPanelHeader`); use 3 for a subsection. A dialog or sheet
+/// title passes `level: 1`. See [AppHeading] for the styles.
 final class AppSectionHeading extends StatelessWidget {
-  const AppSectionHeading({required this.title, this.style, super.key});
+  const AppSectionHeading({
+    required this.title,
+    this.style,
+    this.level = 2,
+    this.topSpace,
+    super.key,
+  });
 
   final String title;
 
-  /// Replaces the default heading look (18 pt bold `titleMedium`). Merged over
-  /// the default, so set only what differs, for example the font family or size.
+  /// Space above the heading. It sets a section apart from the field before
+  /// it, so it is always larger than the space below (which ties the heading
+  /// to what it introduces): 24 / 8 for level 2, 16 / 6 for level 3 and
+  /// 12 / 4 for level 4. Pass 0 for a heading that starts its column.
+  final double? topSpace;
+
+  static double _top(int level) => switch (level) {
+    <= 2 => 24,
+    3 => 16,
+    _ => 12,
+  };
+
+  static double _bottom(int level) => switch (level) {
+    <= 2 => 8,
+    3 => 6,
+    _ => 4,
+  };
+
+  /// Replaces the default heading look of [level]. Merged over the default,
+  /// so set only what differs, for example the font family or size.
   final TextStyle? style;
 
-  @override
-  Widget build(BuildContext context) {
-    final TextStyle? base = Theme.of(context).textTheme.titleMedium?.copyWith(
-      fontSize: 18,
-      fontWeight: FontWeight.bold,
-    );
-    return Text(title, style: style == null ? base : base?.merge(style) ?? style);
-  }
-}
+  /// Heading level, 1 to 4. See [AppHeading].
+  final int level;
 
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(
+      top: topSpace ?? (level == 1 ? 0 : _top(level)),
+      bottom: level == 1 ? 0 : _bottom(level),
+    ),
+    child: AppHeading(title, level: level, style: style),
+  );
+}
 /// The right-aligned row of form buttons (Delete / Cancel / Save). Put plain
 /// [FilledButton], [OutlinedButton] and [TextButton] children in it; their
 /// look comes from [appFormTheme].

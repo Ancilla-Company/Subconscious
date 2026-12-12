@@ -45,7 +45,15 @@ class TriggerWorker:
         self._running = True
         while True:
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self._sleep_for())
+                # _sleep_for reads the database, so it has to be awaited before it is a number.
+                timeout = await self._sleep_for()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOG.exception("trigger_worker: could not work out the next due time; retrying")
+                timeout = self.poll_seconds
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 pass
             except asyncio.CancelledError:

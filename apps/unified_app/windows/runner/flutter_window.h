@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "island_window.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -32,9 +33,16 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
+  // The desktop island (a second, small window); see island_window.h.
+  std::unique_ptr<IslandHost> island_host_;
+
   // Synchronizes Flutter's active color scheme with the native DWM frame.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_frame_channel_;
+
+  // Reads an image (a screenshot) from the clipboard for the chat composer.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      clipboard_channel_;
 
   // Runs narrowly scoped, user-approved Windows Firewall operations.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

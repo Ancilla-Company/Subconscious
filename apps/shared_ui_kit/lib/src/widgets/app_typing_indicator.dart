@@ -2,6 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../l10n/app_strings.dart';
+import '../tokens/app_a11y.dart';
+
 /// Three pulsing dots shown in an assistant bubble while a reply has not
 /// started to arrive.
 final class AppTypingIndicator extends StatefulWidget {
@@ -21,7 +24,18 @@ final class _AppTypingIndicatorState extends State<AppTypingIndicator>
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1200),
-  )..repeat();
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Reduced motion: static dots instead of pulsing ones.
+    if (AppA11y.reduceMotion(context)) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
 
   @override
   void dispose() {
@@ -34,7 +48,7 @@ final class _AppTypingIndicatorState extends State<AppTypingIndicator>
     final Color color =
         widget.color ?? Theme.of(context).colorScheme.onSurfaceVariant;
     return Semantics(
-      label: 'Assistant is typing',
+      label: context.tr('kit.assistantTyping', 'Assistant is typing'),
       child: ExcludeSemantics(
         child: SizedBox(
           height: 20,
@@ -46,8 +60,9 @@ final class _AppTypingIndicatorState extends State<AppTypingIndicator>
                 for (int i = 0; i < 3; i++) ...<Widget>[
                   if (i > 0) const SizedBox(width: 4),
                   Opacity(
-                    opacity:
-                        0.25 +
+                    opacity: AppA11y.reduceMotion(context)
+                        ? 0.6
+                        : 0.25 +
                         0.75 *
                             math.max(
                               0,

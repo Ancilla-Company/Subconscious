@@ -28,8 +28,13 @@ final class AgentMainPanel extends StatelessWidget {
     if (agent == null) {
       return ColoredBox(
         color: Theme.of(context).colorScheme.surface,
-        child: const Center(
-          child: Text('Select an agent to edit it, or create a new one.'),
+        child: Center(
+          child: Text(
+            context.tr(
+              'agents.panel.selectHint',
+              'Select an agent to edit it, or create a new one.',
+            ),
+          ),
         ),
       );
     }
@@ -170,7 +175,12 @@ final class _AgentFormState extends State<_AgentForm> {
       if (mounted) {
         setState(() {
           _isLoadingOptions = false;
-          _error = StateError('The Subconscious engine is not connected.');
+          _error = StateError(
+            context.tr(
+              'agents.panel.engineNotConnected',
+              'The Subconscious engine is not connected.',
+            ),
+          );
         });
       }
       return;
@@ -344,7 +354,11 @@ final class _AgentFormState extends State<_AgentForm> {
       if (mounted) {
         showAppSnack(
           context,
-          "Couldn't open a chat: ${describe(error)}",
+          context.tr(
+            'agents.panel.openChatFailed',
+            "Couldn't open a chat: {error}",
+            args: <String, Object?>{'error': describe(error)},
+          ),
           isError: true,
         );
       }
@@ -358,12 +372,18 @@ final class _AgentFormState extends State<_AgentForm> {
         await showAppDialog<bool>(
           context: context,
           builder: (BuildContext context) => AppDialog(
-            title: 'Delete agent?',
-            content: Text('Delete “${agent.name}”? This cannot be undone.'),
+            title: context.tr('agents.panel.deleteTitle', 'Delete agent?'),
+            content: Text(
+              context.tr(
+                'agents.panel.deleteMessage',
+                'Delete “{name}”? This cannot be undone.',
+                args: <String, Object?>{'name': agent.name},
+              ),
+            ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
+                child: Text(context.tr('agents.panel.cancel', 'Cancel')),
               ),
               FilledButton(
                 style: FilledButton.styleFrom(
@@ -371,7 +391,7 @@ final class _AgentFormState extends State<_AgentForm> {
                   foregroundColor: Theme.of(context).colorScheme.onError,
                 ),
                 onPressed: () => Navigator.pop(context, true),
-                child: const Text('Delete'),
+                child: Text(context.tr('agents.panel.delete', 'Delete')),
               ),
             ],
           ),
@@ -429,45 +449,73 @@ final class _AgentFormState extends State<_AgentForm> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       AppTextField(
-                        label: 'Name',
+                        label: context.tr('agents.panel.name', 'Name'),
                         controller: _nameController,
                         enabled: !_isBusy,
                         autofocus: _isNew,
                         textInputAction: TextInputAction.next,
-                        hintText: 'Agent name',
+                        hintText: context.tr(
+                          'agents.panel.nameHint',
+                          'Agent name',
+                        ),
                       ),
                       AppTextField(
-                        label: 'Description',
+                        label: context.tr(
+                          'agents.panel.description',
+                          'Description',
+                        ),
                         controller: _descriptionController,
                         enabled: !_isBusy,
                         minLines: 2,
                         maxLines: 4,
-                        hintText: 'What this agent is for',
+                        hintText: context.tr(
+                          'agents.panel.descriptionHint',
+                          'What this agent is for',
+                        ),
                       ),
                       AppTextField(
-                        label: 'Instructions',
+                        label: context.tr(
+                          'agents.panel.instructions',
+                          'Instructions',
+                        ),
                         controller: _instructionsController,
                         enabled: !_isBusy,
                         minLines: 6,
                         maxLines: 16,
-                        hintText: 'How this agent should behave',
+                        hintText: context.tr(
+                          'agents.panel.instructionsHint',
+                          'How this agent should behave',
+                        ),
                       ),
-                      const AppFieldLabel('Default model'),
+                      AppFieldLabel(
+                        context.tr('agents.panel.defaultModel', 'Default model'),
+                      ),
                       _buildModelPicker(),
-                      const AppFieldLabel('Available in'),
+                      AppFieldLabel(
+                        context.tr('agents.panel.availableIn', 'Available in'),
+                      ),
                       _buildScopePicker(),
                       AppSwitchTile(
-                        title: 'Enabled',
+                        title: context.tr('agents.panel.enabled', 'Enabled'),
                         value: _enabled,
                         onChanged: _isBusy
                             ? null
                             : (bool value) => _change(() => _enabled = value),
                       ),
                       AppSwitchTile(
-                        title: 'Customize tools and permissions',
+                        title: context.tr(
+                          'agents.panel.customize',
+                          'Customize tools and permissions',
+                        ),
                         subtitle: _customize
-                            ? 'This agent has its own tool allow list and approval rules.'
-                            : 'Off: use the tool policy and approval rules of the workspace.',
+                            ? context.tr(
+                                'agents.panel.customizeOn',
+                                'This agent has its own tool allow list and approval rules.',
+                              )
+                            : context.tr(
+                                'agents.panel.customizeOff',
+                                'Off: use the tool policy and approval rules of the workspace.',
+                              ),
                         value: _customize,
                         onChanged: _isBusy
                             ? null
@@ -477,12 +525,16 @@ final class _AgentFormState extends State<_AgentForm> {
                               }),
                       ),
                       if (_customize) ..._buildPolicy(context, colors),
-                      const SizedBox(height: 24),
-                      const AppSectionHeading(title: 'Workflow'),
+                      AppSectionHeading(
+                        title: context.tr('agents.panel.workflow', 'Workflow'),
+                      ),
                       const SizedBox(height: 4),
                       Text(
-                        'The steps that guide this agent through its job. '
-                        'Every turn, chat or triggered, follows them.',
+                        context.tr(
+                          'agents.panel.workflowHelp',
+                          'The steps that guide this agent through its job. '
+                              'Every turn, chat or triggered, follows them.',
+                        ),
                         style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: colors.onSurfaceVariant),
                       ),
@@ -493,8 +545,9 @@ final class _AgentFormState extends State<_AgentForm> {
                           saveAgent: widget.controller.updateAgent,
                           agent: agent,
                         ),
-                        const SizedBox(height: 24),
-                        const AppSectionHeading(title: 'Skills'),
+                        AppSectionHeading(
+                          title: context.tr('agents.panel.skills', 'Skills'),
+                        ),
                         const SizedBox(height: 8),
                         AgentSkillsSection(
                           rest: () => widget.controller.repository?.rest,
@@ -502,16 +555,23 @@ final class _AgentFormState extends State<_AgentForm> {
                           agent: agent,
                         ),
                       ] else
-                        const AppEmptyMessage(
-                          'Save the agent first, then give it a workflow and '
-                          'skills.',
+                        AppEmptyMessage(
+                          context.tr(
+                            'agents.panel.saveFirstWorkflow',
+                            'Save the agent first, then give it a workflow and '
+                                'skills.',
+                          ),
                         ),
-                      const SizedBox(height: 24),
-                      const AppSectionHeading(title: 'Triggers'),
+                      AppSectionHeading(
+                        title: context.tr('agents.panel.triggers', 'Triggers'),
+                      ),
                       const SizedBox(height: 4),
                       Text(
-                        'Run this agent unattended: on a schedule, in a loop, '
-                        'or from an internal event.',
+                        context.tr(
+                          'agents.panel.triggersHelp',
+                          'Run this agent unattended: on a schedule, in a loop, '
+                              'or from an internal event.',
+                        ),
                         style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: colors.onSurfaceVariant),
                       ),
@@ -522,9 +582,12 @@ final class _AgentFormState extends State<_AgentForm> {
                           agent: agent,
                         )
                       else
-                        const AppEmptyMessage(
-                          'Save the agent first, then add triggers to run it '
-                          'automatically.',
+                        AppEmptyMessage(
+                          context.tr(
+                            'agents.panel.saveFirstTriggers',
+                            'Save the agent first, then add triggers to run it '
+                                'automatically.',
+                          ),
                         ),
                       if (_agent case final AgentInfo agent) ...<Widget>[
                         const SizedBox(height: 20),
@@ -532,7 +595,11 @@ final class _AgentFormState extends State<_AgentForm> {
                       ],
                       if (_error case final Object error)
                         AppFormError(
-                          error: 'Agent operation failed: ${describe(error)}',
+                          error: context.tr(
+                            'agents.panel.operationFailed',
+                            'Agent operation failed: {error}',
+                            args: <String, Object?>{'error': describe(error)},
+                          ),
                         ),
                       const SizedBox(height: 24),
                     ],
@@ -548,38 +615,45 @@ final class _AgentFormState extends State<_AgentForm> {
 
   List<Widget> _buildPolicy(BuildContext context, ColorScheme colors) =>
       <Widget>[
-        const AppFieldLabel('Require approval'),
+        AppFieldLabel(
+          context.tr('agents.panel.requireApproval', 'Require approval'),
+        ),
         AppSwitchTile(
-          title: 'Create',
+          title: context.tr('agents.panel.approveCreate', 'Create'),
           value: _approveCreate,
           onChanged: _isBusy
               ? null
               : (bool value) => _change(() => _approveCreate = value),
         ),
         AppSwitchTile(
-          title: 'Read',
+          title: context.tr('agents.panel.approveRead', 'Read'),
           value: _approveRead,
           onChanged: _isBusy
               ? null
               : (bool value) => _change(() => _approveRead = value),
         ),
         AppSwitchTile(
-          title: 'Update',
+          title: context.tr('agents.panel.approveUpdate', 'Update'),
           value: _approveUpdate,
           onChanged: _isBusy
               ? null
               : (bool value) => _change(() => _approveUpdate = value),
         ),
         AppSwitchTile(
-          title: 'Delete',
+          title: context.tr('agents.panel.approveDelete', 'Delete'),
           value: _approveDelete,
           onChanged: _isBusy
               ? null
               : (bool value) => _change(() => _approveDelete = value),
         ),
-        const AppFieldLabel('Tool allow list'),
+        AppFieldLabel(
+          context.tr('agents.panel.toolAllowList', 'Tool allow list'),
+        ),
         Text(
-          'Choose the built-in tool groups and individual functions this agent may use.',
+          context.tr(
+            'agents.panel.toolAllowListHelp',
+            'Choose the built-in tool groups and individual functions this agent may use.',
+          ),
           style: Theme.of(
             context,
           ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
@@ -624,18 +698,21 @@ final class _AgentFormState extends State<_AgentForm> {
           child: Row(
             children: <Widget>[
               Expanded(
-                child: Text(
-                  _isNew ? 'New agent' : 'Edit agent',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
+                // The panel's one level-1 heading.
+                child: AppHeading(
+                  _isNew
+                      ? context.tr('agents.panel.newAgent', 'New agent')
+                      : context.tr('agents.panel.editAgent', 'Edit agent'),
+                  level: 1,
                 ),
               ),
               if (_isNew)
                 AppIconButton(
                   outlined: true,
-                  tooltip: 'Cancel agent creation',
+                  tooltip: context.tr(
+                    'agents.panel.cancelCreation',
+                    'Cancel agent creation',
+                  ),
                   onPressed: _isBusy
                       ? null
                       : widget.controller.cancelAgentCreation,
@@ -644,7 +721,10 @@ final class _AgentFormState extends State<_AgentForm> {
               else ...<Widget>[
                 AppIconButton(
                   outlined: true,
-                  tooltip: 'Open chat with this agent',
+                  tooltip: context.tr(
+                    'agents.panel.openChat',
+                    'Open chat with this agent',
+                  ),
                   onPressed: _isBusy || !widget.controller.isConnected
                       ? null
                       : _openChat,
@@ -653,7 +733,7 @@ final class _AgentFormState extends State<_AgentForm> {
                 AppSpacing.controlGap,
                 AppIconButton(
                   outlined: true,
-                  tooltip: 'Delete agent',
+                  tooltip: context.tr('agents.panel.deleteAgent', 'Delete agent'),
                   onPressed: _isBusy || !widget.controller.isConnected
                       ? null
                       : _confirmDelete,
@@ -665,7 +745,9 @@ final class _AgentFormState extends State<_AgentForm> {
               AppSpacing.controlGap,
               AppIconButton(
                 outlined: true,
-                tooltip: _isNew ? 'Create agent' : 'Save agent',
+                tooltip: _isNew
+                    ? context.tr('agents.panel.createAgent', 'Create agent')
+                    : context.tr('agents.panel.saveAgent', 'Save agent'),
                 onPressed: _canSave ? _save : null,
                 busy: _isSaving,
                 icon: _isNew
@@ -688,9 +770,12 @@ final class _AgentFormState extends State<_AgentForm> {
       key: ValueKey<String>('model:${value ?? ''}'),
       value: value ?? '',
       items: <DropdownMenuItem<String>>[
-        const DropdownMenuItem<String>(
+        DropdownMenuItem<String>(
           value: '',
-          child: Text('Workspace default', overflow: TextOverflow.ellipsis),
+          child: Text(
+            context.tr('agents.panel.workspaceDefault', 'Workspace default'),
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
         if (value != null && !known)
           DropdownMenuItem<String>(
@@ -722,23 +807,32 @@ final class _AgentFormState extends State<_AgentForm> {
       key: ValueKey<String>('scope:$_scope'),
       value: _scope,
       items: <DropdownMenuItem<String>>[
-        const DropdownMenuItem<String>(
+        DropdownMenuItem<String>(
           value: '',
           child: Text(
-            'Every workspace (account-wide)',
+            context.tr(
+              'agents.panel.everyWorkspace',
+              'Every workspace (account-wide)',
+            ),
             overflow: TextOverflow.ellipsis,
           ),
         ),
         if (!known)
           DropdownMenuItem<String>(
             value: _scope,
-            child: const Text('Unknown workspace'),
+            child: Text(
+              context.tr('agents.panel.unknownWorkspace', 'Unknown workspace'),
+            ),
           ),
         for (final Workspace workspace in workspaces)
           DropdownMenuItem<String>(
             value: workspace.uuid,
             child: Text(
-              'Only ${workspace.name}',
+              context.tr(
+                'agents.panel.onlyWorkspace',
+                'Only {name}',
+                args: <String, Object?>{'name': workspace.name},
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -760,7 +854,7 @@ final class _AgentFormState extends State<_AgentForm> {
   Widget _buildMetadata(AgentInfo agent) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: <Widget>[
-      const AppFieldLabel('UUID'),
+      AppFieldLabel(context.tr('agents.panel.uuid', 'UUID')),
       AppFieldRow(
         field: AppTextField(
           key: ValueKey<String>(agent.uuid),
@@ -770,10 +864,15 @@ final class _AgentFormState extends State<_AgentForm> {
         actions: <Widget>[
           AppIconButton(
             outlined: true,
-            tooltip: 'Copy agent UUID',
+            tooltip: context.tr('agents.panel.copyUuid', 'Copy agent UUID'),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: agent.uuid));
-              if (mounted) showAppSnack(context, 'Agent UUID copied');
+              if (mounted) {
+                showAppSnack(
+                  context,
+                  context.tr('agents.panel.uuidCopied', 'Agent UUID copied'),
+                );
+              }
             },
             icon: FluentIcons.copy_20_regular,
           ),
@@ -787,7 +886,7 @@ final class _AgentFormState extends State<_AgentForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const AppFieldLabel('Created'),
+                AppFieldLabel(context.tr('agents.panel.created', 'Created')),
                 Text(_formatDate(agent.createdAt)),
               ],
             ),
@@ -796,7 +895,7 @@ final class _AgentFormState extends State<_AgentForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const AppFieldLabel('Updated'),
+                AppFieldLabel(context.tr('agents.panel.updated', 'Updated')),
                 Text(_formatDate(agent.updatedAt)),
               ],
             ),
@@ -882,7 +981,12 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _error = StateError('The Subconscious engine is not connected.');
+          _error = StateError(
+            context.tr(
+              'agents.triggers.engineNotConnected',
+              'The Subconscious engine is not connected.',
+            ),
+          );
         });
       }
       return;
@@ -951,10 +1055,13 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
     if (rest == null || _isBusy) return;
     final bool confirmed = await showAppConfirmDialog(
       context: context,
-      title: 'Delete trigger?',
-      message:
-          'Delete “${trigger.name ?? trigger.kind}”? This cannot be undone.',
-      confirmLabel: 'Delete',
+      title: context.tr('agents.triggers.deleteTitle', 'Delete trigger?'),
+      message: context.tr(
+        'agents.triggers.deleteMessage',
+        'Delete “{name}”? This cannot be undone.',
+        args: <String, Object?>{'name': trigger.name ?? trigger.kind},
+      ),
+      confirmLabel: context.tr('agents.triggers.delete', 'Delete'),
       destructive: true,
     );
     if (!confirmed || !mounted) return;
@@ -986,14 +1093,18 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
           .fireTrigger(widget.agent.uuid, trigger.uuid)
           .timeout(DashboardController.requestTimeout);
       if (mounted) {
-        showAppSnack(context, _describeOutcome(trigger, outcome));
+        showAppSnack(context, _describeOutcome(context, trigger, outcome));
       }
       await _load();
     } on Object catch (error) {
       if (mounted) {
         showAppSnack(
           context,
-          "Couldn't run the trigger: ${_AgentFormState.describe(error)}",
+          context.tr(
+            'agents.triggers.runFailed',
+            "Couldn't run the trigger: {error}",
+            args: <String, Object?>{'error': _AgentFormState.describe(error)},
+          ),
           isError: true,
         );
       }
@@ -1003,15 +1114,24 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
   }
 
   static String _describeOutcome(
+    BuildContext context,
     TriggerInfo trigger,
     Map<String, dynamic> outcome,
   ) {
     final String name = trigger.name ?? trigger.kind;
     final Object? status = outcome['status'] ?? outcome['outcome'];
     if (status is String && status.isNotEmpty) {
-      return 'Ran “$name”: $status';
+      return context.tr(
+        'agents.triggers.ranStatus',
+        'Ran “{name}”: {status}',
+        args: <String, Object?>{'name': name, 'status': status},
+      );
     }
-    return 'Ran “$name”.';
+    return context.tr(
+      'agents.triggers.ran',
+      'Ran “{name}”.',
+      args: <String, Object?>{'name': name},
+    );
   }
 
   @override
@@ -1028,7 +1148,9 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
             ),
           )
         else if (_triggers.isEmpty)
-          const AppEmptyMessage('No triggers yet.')
+          AppEmptyMessage(
+            context.tr('agents.triggers.none', 'No triggers yet.'),
+          )
         else
           for (final TriggerInfo trigger in _triggers)
             AppListRow(
@@ -1037,26 +1159,29 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
               leading: Icon(_triggerIcon(trigger.kind)),
               title: trigger.name?.trim().isNotEmpty ?? false
                   ? trigger.name!
-                  : _triggerKindLabel(trigger.kind),
-              subtitle: _triggerSummary(trigger),
+                  : _triggerKindLabel(context, trigger.kind),
+              subtitle: _triggerSummary(context, trigger),
               onTap: _isBusy ? null : () => unawaited(_addOrEdit(trigger)),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   if (!trigger.enabled)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 4),
-                      child: AppBadge('Off'),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: AppBadge(context.tr('agents.triggers.off', 'Off')),
                     ),
                   AppIconButton(
                     size: AppIconButtonSize.small,
-                    tooltip: 'Run now',
+                    tooltip: context.tr('agents.triggers.runNow', 'Run now'),
                     icon: FluentIcons.play_20_regular,
                     onPressed: _isBusy ? null : () => unawaited(_fire(trigger)),
                   ),
                   AppIconButton(
                     size: AppIconButtonSize.small,
-                    tooltip: 'Edit trigger',
+                    tooltip: context.tr(
+                      'agents.triggers.edit',
+                      'Edit trigger',
+                    ),
                     icon: FluentIcons.edit_20_regular,
                     onPressed: _isBusy
                         ? null
@@ -1064,7 +1189,10 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
                   ),
                   AppIconButton(
                     size: AppIconButtonSize.small,
-                    tooltip: 'Delete trigger',
+                    tooltip: context.tr(
+                      'agents.triggers.deleteTooltip',
+                      'Delete trigger',
+                    ),
                     icon: FluentIcons.delete_20_regular,
                     destructive: true,
                     onPressed: _isBusy
@@ -1076,8 +1204,11 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
             ),
         if (_error case final Object error)
           AppFormError(
-            error: 'Trigger operation failed: '
-                '${_AgentFormState.describe(error)}',
+            error: context.tr(
+              'agents.triggers.operationFailed',
+              'Trigger operation failed: {error}',
+              args: <String, Object?>{'error': _AgentFormState.describe(error)},
+            ),
           ),
         const SizedBox(height: 8),
         AppButtonRow(
@@ -1085,7 +1216,7 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
             FilledButton.icon(
               onPressed: _isBusy ? null : () => unawaited(_addOrEdit()),
               icon: const Icon(FluentIcons.add_20_regular, size: 18),
-              label: const Text('Add trigger'),
+              label: Text(context.tr('agents.triggers.add', 'Add trigger')),
             ),
           ],
         ),
@@ -1106,40 +1237,72 @@ final class _AgentTriggersSectionState extends State<_AgentTriggersSection> {
     _ => FluentIcons.bot_20_regular,
   };
 
-  static String _triggerKindLabel(String kind) => switch (kind) {
-    'schedule' => 'Schedule',
-    'loop' => 'Loop',
-    'external' => 'External event',
-    _ => kind,
-  };
+  static String _triggerKindLabel(BuildContext context, String kind) =>
+      switch (kind) {
+        'schedule' => context.tr('agents.triggers.kindSchedule', 'Schedule'),
+        'loop' => context.tr('agents.triggers.kindLoop', 'Loop'),
+        'external' => context.tr(
+          'agents.triggers.kindExternal',
+          'External event',
+        ),
+        _ => kind,
+      };
 
   /// A one-line summary of the trigger's kind and spec for the row subtitle.
-  static String _triggerSummary(TriggerInfo trigger) {
+  static String _triggerSummary(BuildContext context, TriggerInfo trigger) {
     final Map<String, dynamic> spec = _decodeSpec(trigger.spec);
     final String detail = switch (trigger.kind) {
-      'schedule' => _scheduleSummary(spec),
-      'loop' => 'loop',
-      'external' =>
-        'event ${(spec['event'] as String?)?.trim().isNotEmpty ?? false ? spec['event'] : '(any)'}',
+      'schedule' => _scheduleSummary(context, spec),
+      'loop' => context.tr('agents.triggers.summaryLoop', 'loop'),
+      'external' => context.tr(
+        'agents.triggers.summaryEvent',
+        'event {name}',
+        args: <String, Object?>{
+          'name': (spec['event'] as String?)?.trim().isNotEmpty ?? false
+              ? spec['event']
+              : context.tr('agents.triggers.anyEvent', '(any)'),
+        },
+      ),
       _ => trigger.kind,
     };
-    final String status = trigger.enabled ? 'enabled' : 'disabled';
-    return '${_triggerKindLabel(trigger.kind)} · $detail · $status';
+    final String status = trigger.enabled
+        ? context.tr('agents.triggers.statusEnabled', 'enabled')
+        : context.tr('agents.triggers.statusDisabled', 'disabled');
+    return '${_triggerKindLabel(context, trigger.kind)} · $detail · $status';
   }
 
-  static String _scheduleSummary(Map<String, dynamic> spec) {
+  static String _scheduleSummary(
+    BuildContext context,
+    Map<String, dynamic> spec,
+  ) {
     switch (spec['mode']) {
       case 'interval':
         final Object? seconds = spec['seconds'];
-        return 'every ${seconds is num ? seconds.toInt() : '?'}s';
+        return context.tr(
+          'agents.triggers.summaryEvery',
+          'every {seconds}s',
+          args: <String, Object?>{
+            'seconds': seconds is num ? seconds.toInt() : '?',
+          },
+        );
       case 'cron':
         return 'cron ${spec['expr'] ?? ''}'.trim();
       case 'at':
         final String iso = spec['iso'] as String? ?? '';
         final String repeat = spec['repeat'] as String? ?? 'none';
-        return repeat == 'none' ? 'at $iso' : 'at $iso ($repeat)';
+        return repeat == 'none'
+            ? context.tr(
+                'agents.triggers.summaryAt',
+                'at {iso}',
+                args: <String, Object?>{'iso': iso},
+              )
+            : context.tr(
+                'agents.triggers.summaryAtRepeat',
+                'at {iso} ({repeat})',
+                args: <String, Object?>{'iso': iso, 'repeat': repeat},
+              );
       default:
-        return 'schedule';
+        return context.tr('agents.triggers.summarySchedule', 'schedule');
     }
   }
 
@@ -1267,7 +1430,10 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
           case 'interval':
             final int? seconds = int.tryParse(_intervalSeconds.text.trim());
             if (seconds == null || seconds <= 0) {
-              _error = 'Enter the interval in whole seconds.';
+              _error = context.tr(
+                'agents.triggers.errInterval',
+                'Enter the interval in whole seconds.',
+              );
               return null;
             }
             return jsonEncode(<String, dynamic>{
@@ -1277,14 +1443,20 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
           case 'cron':
             final String expr = _cronExpr.text.trim();
             if (expr.isEmpty) {
-              _error = 'Enter a cron expression (m h dom mon dow).';
+              _error = context.tr(
+                'agents.triggers.errCron',
+                'Enter a cron expression (m h dom mon dow).',
+              );
               return null;
             }
             return jsonEncode(<String, dynamic>{'mode': 'cron', 'expr': expr});
           case 'at':
             final String iso = _atIso.text.trim();
             if (DateTime.tryParse(iso) == null) {
-              _error = 'Enter a valid ISO 8601 date and time.';
+              _error = context.tr(
+                'agents.triggers.errIso',
+                'Enter a valid ISO 8601 date and time.',
+              );
               return null;
             }
             return jsonEncode(<String, dynamic>{
@@ -1293,7 +1465,10 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
               'repeat': _atRepeat,
             });
           default:
-            _error = 'Choose a schedule mode.';
+            _error = context.tr(
+              'agents.triggers.errMode',
+              'Choose a schedule mode.',
+            );
             return null;
         }
       case 'loop':
@@ -1302,7 +1477,10 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
             ? null
             : int.tryParse(rawMax);
         if (rawMax.isNotEmpty && (maxIterations == null || maxIterations <= 0)) {
-          _error = 'Max iterations must be a whole number, or leave it empty.';
+          _error = context.tr(
+            'agents.triggers.errMaxIterations',
+            'Max iterations must be a whole number, or leave it empty.',
+          );
           return null;
         }
         final int cooldown = int.tryParse(_loopCooldown.text.trim()) ?? 0;
@@ -1324,7 +1502,12 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
   void _submit() {
     final String prompt = _prompt.text.trim();
     if (prompt.isEmpty) {
-      setState(() => _error = 'Enter the prompt the trigger runs.');
+      setState(
+        () => _error = context.tr(
+          'agents.triggers.errPrompt',
+          'Enter the prompt the trigger runs.',
+        ),
+      );
       return;
     }
     _error = null;
@@ -1347,27 +1530,39 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
 
   @override
   Widget build(BuildContext context) => AppDialog(
-    title: widget.trigger == null ? 'Add trigger' : 'Edit trigger',
+    title: widget.trigger == null
+        ? context.tr('agents.triggers.add', 'Add trigger')
+        : context.tr('agents.triggers.edit', 'Edit trigger'),
     width: 420,
     content: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         AppTextField(
-          label: 'Name',
+          label: context.tr('agents.triggers.name', 'Name'),
           controller: _name,
-          hintText: 'Optional name',
+          hintText: context.tr('agents.triggers.nameHint', 'Optional name'),
           textInputAction: TextInputAction.next,
         ),
-        const AppFieldLabel('Kind'),
+        AppFieldLabel(context.tr('agents.triggers.kind', 'Kind')),
         AppDropdownField<String>(
           value: _kind,
-          items: const <DropdownMenuItem<String>>[
-            DropdownMenuItem<String>(value: 'schedule', child: Text('Schedule')),
-            DropdownMenuItem<String>(value: 'loop', child: Text('Loop')),
+          items: <DropdownMenuItem<String>>[
+            DropdownMenuItem<String>(
+              value: 'schedule',
+              child: Text(
+                context.tr('agents.triggers.kindSchedule', 'Schedule'),
+              ),
+            ),
+            DropdownMenuItem<String>(
+              value: 'loop',
+              child: Text(context.tr('agents.triggers.kindLoop', 'Loop')),
+            ),
             DropdownMenuItem<String>(
               value: 'external',
-              child: Text('External event'),
+              child: Text(
+                context.tr('agents.triggers.kindExternal', 'External event'),
+              ),
             ),
           ],
           onChanged: (String? value) {
@@ -1380,15 +1575,18 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
         ),
         ..._buildKindFields(),
         AppTextField(
-          label: 'Prompt',
+          label: context.tr('agents.triggers.prompt', 'Prompt'),
           controller: _prompt,
           minLines: 3,
           maxLines: 8,
-          hintText: 'What the agent should do when this trigger fires',
+          hintText: context.tr(
+            'agents.triggers.promptHint',
+            'What the agent should do when this trigger fires',
+          ),
         ),
         const SizedBox(height: 8),
         AppSwitchTile(
-          title: 'Enabled',
+          title: context.tr('agents.triggers.enabled', 'Enabled'),
           value: _enabled,
           onChanged: (bool value) => setState(() => _enabled = value),
         ),
@@ -1398,24 +1596,37 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
     actions: <Widget>[
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(context.tr('agents.triggers.cancel', 'Cancel')),
       ),
       FilledButton(
         onPressed: _submit,
-        child: Text(widget.trigger == null ? 'Add' : 'Save'),
+        child: Text(
+          widget.trigger == null
+              ? context.tr('agents.triggers.addShort', 'Add')
+              : context.tr('agents.triggers.save', 'Save'),
+        ),
       ),
     ],
   );
 
   List<Widget> _buildKindFields() => switch (_kind) {
     'schedule' => <Widget>[
-      const AppFieldLabel('Mode'),
+      AppFieldLabel(context.tr('agents.triggers.mode', 'Mode')),
       AppDropdownField<String>(
         value: _scheduleMode,
-        items: const <DropdownMenuItem<String>>[
-          DropdownMenuItem<String>(value: 'interval', child: Text('Interval')),
-          DropdownMenuItem<String>(value: 'cron', child: Text('Cron')),
-          DropdownMenuItem<String>(value: 'at', child: Text('At a time')),
+        items: <DropdownMenuItem<String>>[
+          DropdownMenuItem<String>(
+            value: 'interval',
+            child: Text(context.tr('agents.triggers.modeInterval', 'Interval')),
+          ),
+          DropdownMenuItem<String>(
+            value: 'cron',
+            child: Text(context.tr('agents.triggers.modeCron', 'Cron')),
+          ),
+          DropdownMenuItem<String>(
+            value: 'at',
+            child: Text(context.tr('agents.triggers.modeAt', 'At a time')),
+          ),
         ],
         onChanged: (String? value) {
           if (value == null) return;
@@ -1428,7 +1639,7 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
       ...switch (_scheduleMode) {
         'interval' => <Widget>[
           AppTextField(
-            label: 'Every (seconds)',
+            label: context.tr('agents.triggers.everySeconds', 'Every (seconds)'),
             controller: _intervalSeconds,
             keyboardType: TextInputType.number,
             inputFormatters: <TextInputFormatter>[
@@ -1439,24 +1650,35 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
         ],
         'cron' => <Widget>[
           AppTextField(
-            label: 'Cron expression',
+            label: context.tr('agents.triggers.cronExpr', 'Cron expression'),
             controller: _cronExpr,
             hintText: 'm h dom mon dow',
           ),
         ],
         'at' => <Widget>[
           AppTextField(
-            label: 'At (ISO 8601)',
+            label: context.tr('agents.triggers.atIso', 'At (ISO 8601)'),
             controller: _atIso,
             hintText: '2025-01-31T09:00:00Z',
           ),
-          const AppFieldLabel('Repeat'),
+          AppFieldLabel(context.tr('agents.triggers.repeat', 'Repeat')),
           AppDropdownField<String>(
             value: _atRepeat,
-            items: const <DropdownMenuItem<String>>[
-              DropdownMenuItem<String>(value: 'none', child: Text('None')),
-              DropdownMenuItem<String>(value: 'daily', child: Text('Daily')),
-              DropdownMenuItem<String>(value: 'weekly', child: Text('Weekly')),
+            items: <DropdownMenuItem<String>>[
+              DropdownMenuItem<String>(
+                value: 'none',
+                child: Text(context.tr('agents.triggers.repeatNone', 'None')),
+              ),
+              DropdownMenuItem<String>(
+                value: 'daily',
+                child: Text(context.tr('agents.triggers.repeatDaily', 'Daily')),
+              ),
+              DropdownMenuItem<String>(
+                value: 'weekly',
+                child: Text(
+                  context.tr('agents.triggers.repeatWeekly', 'Weekly'),
+                ),
+              ),
             ],
             onChanged: (String? value) {
               if (value == null) return;
@@ -1469,23 +1691,35 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
     ],
     'loop' => <Widget>[
       AppTextField(
-        label: 'Max iterations (optional)',
+        label: context.tr(
+          'agents.triggers.maxIterations',
+          'Max iterations (optional)',
+        ),
         controller: _loopMaxIterations,
         keyboardType: TextInputType.number,
         inputFormatters: <TextInputFormatter>[
           FilteringTextInputFormatter.digitsOnly,
         ],
-        hintText: 'Leave empty for no limit',
+        hintText: context.tr(
+          'agents.triggers.maxIterationsHint',
+          'Leave empty for no limit',
+        ),
       ),
       AppTextField(
-        label: 'Stop when',
+        label: context.tr('agents.triggers.stopWhen', 'Stop when'),
         controller: _loopStopWhen,
         minLines: 2,
         maxLines: 4,
-        hintText: 'Describe when the loop should stop',
+        hintText: context.tr(
+          'agents.triggers.stopWhenHint',
+          'Describe when the loop should stop',
+        ),
       ),
       AppTextField(
-        label: 'Cooldown (seconds)',
+        label: context.tr(
+          'agents.triggers.cooldown',
+          'Cooldown (seconds)',
+        ),
         controller: _loopCooldown,
         keyboardType: TextInputType.number,
         inputFormatters: <TextInputFormatter>[
@@ -1496,9 +1730,12 @@ final class _TriggerEditorDialogState extends State<_TriggerEditorDialog> {
     ],
     'external' => <Widget>[
       AppTextField(
-        label: 'Event name',
+        label: context.tr('agents.triggers.eventName', 'Event name'),
         controller: _externalEvent,
-        hintText: 'Optional event name',
+        hintText: context.tr(
+          'agents.triggers.eventNameHint',
+          'Optional event name',
+        ),
       ),
     ],
     _ => <Widget>[],

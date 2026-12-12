@@ -185,9 +185,18 @@ final class _WorkspaceDocumentPreviewState
     } else if (type == 'renderComplete' && requestId == _documentGeneration) {
       if (_viewerError != null) setState(() => _viewerError = null);
     } else if (type == 'initializationError' && requestId == _pageGeneration) {
-      _showError(event['message'] ?? 'The document viewer failed.');
+      _showError(
+        event['message'] ??
+            trs('context.preview.viewerFailed', 'The document viewer failed.'),
+      );
     } else if (type == 'renderError' && requestId == _documentGeneration) {
-      _showError(event['message'] ?? 'The document could not be rendered.');
+      _showError(
+        event['message'] ??
+            trs(
+              'context.preview.renderFailed',
+              'The document could not be rendered.',
+            ),
+      );
     }
   }
 
@@ -596,11 +605,14 @@ final class _WorkspaceDocumentPreviewState
   @override
   Widget build(BuildContext context) {
     if (defaultTargetPlatform == TargetPlatform.linux) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24),
           child: Text(
-            'PDF and DOCX previews are unavailable on Linux.',
+            context.tr(
+              'context.preview.linuxUnavailable',
+              'PDF and DOCX previews are unavailable on Linux.',
+            ),
             textAlign: TextAlign.center,
           ),
         ),
@@ -611,7 +623,13 @@ final class _WorkspaceDocumentPreviewState
       builder: (BuildContext context, AsyncSnapshot<_ViewerAssets> snapshot) {
         if (snapshot.hasError) {
           return Center(
-            child: Text('Unable to load document viewer: ${snapshot.error}'),
+            child: Text(
+              context.tr(
+                'context.preview.viewerLoadFailed',
+                'Unable to load document viewer: {error}',
+                args: <String, Object?>{'error': snapshot.error},
+              ),
+            ),
           );
         }
         final _ViewerAssets? assets = snapshot.data;
@@ -732,13 +750,19 @@ final class _WorkspaceDocumentPreviewState
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
                               Text(
-                                'Unable to display this document.\n$error',
+                                context.tr(
+                                  'context.preview.displayFailed',
+                                  'Unable to display this document.\n{error}',
+                                  args: <String, Object?>{'error': error},
+                                ),
                                 textAlign: TextAlign.center,
                               ),
                               const SizedBox(height: 12),
                               OutlinedButton(
                                 onPressed: _retry,
-                                child: const Text('Retry'),
+                                child: Text(
+                                  context.tr('context.retry', 'Retry'),
+                                ),
                               ),
                             ],
                           ),
@@ -747,7 +771,7 @@ final class _WorkspaceDocumentPreviewState
                           top: AppSpacing.row,
                           right: AppSpacing.row,
                           child: AppIconButton(
-                            tooltip: 'Dismiss',
+                            tooltip: context.tr('context.dismiss', 'Dismiss'),
                             icon: Icons.close,
                             iconSize: 14,
                             size: AppIconButtonSize.small,

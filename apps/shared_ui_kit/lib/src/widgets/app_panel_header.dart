@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../tokens/app_a11y.dart';
 import '../tokens/app_spacing.dart';
 
 /// The header row of a panel or a panel's sub-section: 48 dp tall (the chat
@@ -47,22 +48,29 @@ final class AppPanelHeader extends StatelessWidget {
           ?.copyWith(fontSize: 18, fontWeight: FontWeight.bold);
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 48,
+  Widget build(BuildContext context) => ConstrainedBox(
+    // Grows with the text scale instead of clipping a larger title.
+    constraints: BoxConstraints(minHeight: AppA11y.scaledHeight(context, 48)),
     child: Padding(
       padding: EdgeInsets.fromLTRB(horizontalPadding, 8, horizontalPadding, 8),
       child: Row(
         children: <Widget>[
           if (leading != null) ...<Widget>[leading!, AppSpacing.controlGap],
           Expanded(
-            child:
-                titleWidget ??
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: titleStyle(context),
-                ),
+            // The panel's one level-1 heading.
+            child: Semantics(
+              header: true,
+              headingLevel: 1,
+              container: titleWidget != null,
+              child:
+                  titleWidget ??
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle(context),
+                  ),
+            ),
           ),
           if (actions.isNotEmpty) ...<Widget>[
             AppSpacing.headerGap,

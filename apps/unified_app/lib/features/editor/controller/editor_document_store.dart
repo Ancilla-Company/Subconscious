@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:core_business_logic/core_business_logic.dart' show FileChange;
 import 'package:flutter/widgets.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import 'editor_draft.dart';
 import 'editor_tab.dart';
@@ -85,6 +87,9 @@ final class EditorDocumentStore extends ChangeNotifier {
   final Map<String, _Session> _sessions = <String, _Session>{};
   final Expando<_DraftTracker> _trackers = Expando<_DraftTracker>(
     'editor drafts',
+  );
+  final Expando<FileChange> _shownChanges = Expando<FileChange>(
+    'editor shown changes',
   );
   String? _currentUuid;
   int _opening = 0;
@@ -413,7 +418,12 @@ final class EditorDocumentStore extends ChangeNotifier {
     final String? uuid = _currentUuid;
     final _Session? session = _session;
     if (uuid == null || session == null) {
-      throw StateError('Select a workspace before opening a file.');
+      throw StateError(
+        trs(
+          'editor.error.selectWorkspace',
+          'Select a workspace before opening a file.',
+        ),
+      );
     }
     // Tabs being restored must exist first, or a file would open twice. A
     // restore that was skipped while the engine was away starts now.
@@ -485,6 +495,23 @@ final class EditorDocumentStore extends ChangeNotifier {
     _notify();
     onActiveChanged?.call(active);
     unawaited(checkExternalChanges(onlyKey: key));
+  }
+
+  /// The recorded change shown over [tab] instead of its text, if any.
+  FileChange? changesShownFor(EditorTab tab) => _shownChanges[tab];
+
+  /// Shows [change] (what one tool call did to the file) over [tab] until
+  /// [closeChanges]. Closing the tab drops it too.
+  void showChanges(EditorTab tab, FileChange change) {
+    _shownChanges[tab] = change;
+    _notify();
+  }
+
+  /// Goes back from the shown change to the tab's text.
+  void closeChanges(EditorTab tab) {
+    if (_shownChanges[tab] == null) return;
+    _shownChanges[tab] = null;
+    _notify();
   }
 
   /// Closes [tab] and forgets its draft. Callers confirm with the user first
@@ -759,7 +786,10 @@ final class EditorDocumentStore extends ChangeNotifier {
     } on FileMissingException {
       if (tab.external == ExternalChange.deleted) {
         tab.saveError = StateError(
-          'The folder this file was in no longer exists.',
+          trs(
+            'editor.error.folderGone',
+            'The folder this file was in no longer exists.',
+          ),
         );
       } else {
         tab.external = ExternalChange.deleted;

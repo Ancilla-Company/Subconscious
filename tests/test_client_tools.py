@@ -9,6 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from subconscious_engine.api.websocket import ClientRegistry, WebSocketSession
 from subconscious_engine.approval import ApprovalConfig
+from subconscious_engine.client_identity import ClientIdentity
 from subconscious_engine.client_tools import (
     ClientToolCatalog,
     ClientToolError,
@@ -283,6 +284,45 @@ def test_names_are_deduplicated_and_capped_at_64_chars(tmp_path):
     run(scenario())
 
 
+def test_a_client_tool_screenshot_reaches_only_a_model_that_can_see(tmp_path):
+    import base64
+
+    from pydantic_ai import ToolReturn
+
+    from subconscious_engine.media.tool_media import MediaPolicy
+
+    shot = {"kind": "image", "mime": "image/jpeg", "width": 4, "height": 4, "label": "phone screen",
+            "data": base64.b64encode(b"\xff\xd8\xff" + b"0" * 16).decode()}
+
+    async def scenario():
+        database, app, agent, session = await start(tmp_path)
+        try:
+            await session._handle({"type": "tool.register", "data": payload(tool("screenshot", read_only=True))})
+            names = await turn(session, agent)
+            sent = session.socket.sent
+
+            async def call(policy):
+                session._media_policy = policy
+                task = asyncio.create_task(names["browser__screenshot"].function())
+                await asyncio.sleep(0)
+                request = next(f for f in reversed(sent) if f["type"] == "client.tool.request")
+                await session._handle({"type": "client.tool.result", "id": "turn-1", "data": {
+                    "request_id": request["data"]["request_id"], "ok": True,
+                    "result": {"ok": True, "media": [shot]}}})
+                return await task
+
+            seen = await call(MediaPolicy(vision=True))
+            assert isinstance(seen, ToolReturn) and seen.content[1].media_type == "image/jpeg"
+            assert seen.return_value["media"][0]["attached"] is True
+            blind = await call(MediaPolicy())
+            assert isinstance(blind, dict) and blind["media"][0]["attached"] is False
+            assert shot["data"] not in str(blind) and "withheld" in blind["media_notes"][0]
+        finally:
+            await app.state.configured_tools.close()
+            await database.close()
+    run(scenario())
+
+
 def test_client_tool_round_trip_error_and_timeout(tmp_path):
     async def scenario():
         database, app, agent, session = await start(tmp_path)
@@ -415,3 +455,45 @@ def test_catalog_endpoint_lists_client_groups_after_disconnect(tmp_path):
 
 def test_approval_config_unchanged_for_unknown_operation():
     assert ApprovalConfig(read=False).requires_operation("execute") is True
+
+
+# --- tools from other connected clients ---------------------------------------------------------------
+async def connect(app, client_id, name, client_type):
+    """A live client on the engine, registered the way a real hello does."""
+    session = WebSocketSession(TurnSocket(app))
+    session.client_name = name
+    registry = app.state.client_registry
+    session.client_id = await registry.acquire(client_id, label=name, identity=ClientIdentity(client_type, name))
+    await registry.register_session(client_id, session)
+    return session
+
+
+def test_a_turn_offers_the_tools_of_every_connected_client_and_announces_them(tmp_path):
+    async def scenario():
+        database, app, agent, session = await start(tmp_path)
+        try:
+            desktop = await connect(app, "gui", "Desktop app", "desktop")
+            session.client_id = desktop.client_id  # the chat is driven from the desktop app
+            extension = await connect(app, "ext", "Chromium extension (background)", "browser_extension")
+            panel = await connect(app, "panel", "Chromium extension", "browser_extension")
+            await extension._handle({"type": "tool.register", "data": payload(tool("open_tab"), tool("click"))})
+            await panel._handle({"type": "tool.register", "data": payload(tool("open_tab"), tool("click"))})
+            # The driving client registered nothing, yet the agent can act through the browser.
+            names = await turn(session, agent)
+            assert {"browser__open_tab", "browser__click"} <= set(names)
+            # Two clients of one type offering the same group are offered once.
+            assert [n for n in names if n.startswith("browser__open_tab")] == ["browser__open_tab"]
+            assert names["browser__open_tab"].description.startswith("[Browser via Chromium extension")
+            # The GUI is told which clients can act and with what.
+            changed = [f["data"]["clients"] for f in desktop.socket.sent if f["type"] == "clients.changed"][-1]
+            by_id = {c["id"]: c for c in changed}
+            assert by_id["ext"]["tools"] == [{"group": "browser", "title": "Browser", "count": 2}]
+            assert by_id["gui"]["tools"] == []
+            # A disconnected client takes its tools with it.
+            await app.state.client_registry.release("ext")
+            await app.state.client_registry.release("panel")
+            assert not [n for n in await turn(session, agent) if n.startswith("browser__")]
+        finally:
+            await app.state.configured_tools.close()
+            await database.close()
+    run(scenario())

@@ -28,7 +28,7 @@ import re
 import shlex
 import shutil
 import tempfile
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -412,17 +412,27 @@ class ConfiguredToolRuntime:
         self._session_tools = AcpSessionTools(self, self.acp_sessions)
 
     # --- public API --------------------------------------------------------------------------
-    async def tools_for_turn(self, approval: ApprovalConfig, *,
-                             reserved: Collection[str] = ()) -> list[Tool[Any]]:
-        """Tools for every active mcp/cli registry row; unusable servers are skipped and logged."""
+    async def tools_for_turn(self, approval: ApprovalConfig, *, reserved: Collection[str] = (),
+                             only: Mapping[str, str] | None = None) -> list[Tool[Any]]:
+        """Tools for every active mcp/cli registry row; unusable servers are skipped and logged.
+
+        ``only`` limits the turn to the MCP servers an agent was granted (``{row uuid: "read" |
+        "write"}``): other servers, CLI tools and ACP agents are left out, and a ``read`` grant
+        keeps only the tools that do not change anything. ``None`` means no limit.
+        """
         rows = await self._rows(active_only=True)
+        if only is not None:
+            rows = [row for row in rows if row.uuid in only and row.tool_type == "mcp"]
         results = await asyncio.gather(*(self._entries_or_none(row) for row in rows))
         used = set(reserved)
         tools: list[Tool[Any]] = []
-        for entries in results:
+        for row, entries in zip(rows, results):
             for entry in entries or []:
+                if only is not None and only.get(row.uuid) != "write" and entry.operation != READ:
+                    continue
                 tools.append(entry.build(unique_name(entry.base_name, used), approval))
-        tools.extend(await self._session_tools.tools(approval, reserved=frozenset(used)))
+        if only is None:
+            tools.extend(await self._session_tools.tools(approval, reserved=frozenset(used)))
         return tools
 
     async def test(self, uuid: str, *, interactive: bool = False) -> dict[str, Any] | None:

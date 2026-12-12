@@ -1,3 +1,4 @@
+import '../tokens/app_a11y.dart';
 import 'package:flutter/material.dart';
 import '../tokens/app_radii.dart';
 
@@ -62,6 +63,7 @@ final class AppSectionCard extends StatefulWidget {
     required this.child,
     this.subtitle,
     this.trailing,
+    this.leading,
     this.titleStyle,
     this.headerActions,
     this.expandable = false,
@@ -78,6 +80,9 @@ final class AppSectionCard extends StatefulWidget {
   final String? subtitle;
   final Widget child;
   final Widget? trailing;
+
+  /// A widget at the start of the header, before the title (a service logo or an icon).
+  final Widget? leading;
 
   /// Overrides the title's look (font family, size, weight), merged over the
   /// default heading style. Null keeps the standard bold section heading.
@@ -145,10 +150,19 @@ final class _AppSectionCardState extends State<AppSectionCard> {
       ],
     );
     final EdgeInsets inset4 = widget.padding.resolve(TextDirection.ltr);
+    // With a leading widget the title sits 12 dp after it instead of at the card's left padding.
+    final EdgeInsetsGeometry titlePadding = widget.leading == null
+        ? widget.padding
+        : inset4.copyWith(left: 12);
     // The trailing widget (often a switch) keeps its own semantics and taps.
     final Widget row = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
+        if (widget.leading != null)
+          Padding(
+            padding: EdgeInsets.only(left: inset4.left),
+            child: widget.leading,
+          ),
         Expanded(
           child: _isExpandable
               ? Semantics(
@@ -159,10 +173,10 @@ final class _AppSectionCardState extends State<AppSectionCard> {
                   onTap: _toggle,
                   // Taps fall through to the header's single button below.
                   child: IgnorePointer(
-                    child: Padding(padding: widget.padding, child: titles),
+                    child: Padding(padding: titlePadding, child: titles),
                   ),
                 )
-              : Padding(padding: widget.padding, child: titles),
+              : Padding(padding: titlePadding, child: titles),
         ),
         if (widget.trailing != null)
           Padding(
@@ -226,7 +240,7 @@ final class _AppSectionCardState extends State<AppSectionCard> {
             ),
 
           AnimatedSize(
-            duration: const Duration(milliseconds: 180),
+            duration: AppA11y.motion(context, const Duration(milliseconds: 180)),
             alignment: Alignment.topCenter,
             child: open
                 ? Padding(

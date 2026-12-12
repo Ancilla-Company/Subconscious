@@ -16,8 +16,22 @@ final class EngineRepository {
   Future<List<Workspace>> listWorkspaces() => rest.listWorkspaces();
   Future<List<ThreadInfo>> listThreads(String workspaceUuid) =>
       rest.listThreads(workspaceUuid);
-  Future<List<ChatMessage>> listMessages(String threadUuid) =>
-      rest.listMessages(threadUuid);
+  Future<List<ChatMessage>> listMessages(
+    String threadUuid, {
+    int? limit,
+    String? before,
+    String? around,
+  }) => rest.listMessages(
+    threadUuid,
+    limit: limit,
+    before: before,
+    around: around,
+  );
+  Future<List<ChatMessage>> searchMessages(
+    String threadUuid,
+    String text, {
+    int limit = 50,
+  }) => rest.searchMessages(threadUuid, text, limit: limit);
   Future<List<ModelInfo>> listModels() => rest.listModels();
   Future<List<TaskRecord>> listTasks({String? status, String? threadUuid}) =>
       rest.listTasks(status: status, threadUuid: threadUuid);

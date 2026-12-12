@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/app_strings.dart';
 import '../tokens/app_radii.dart';
 
 /// Tone of an [AppBadge].
@@ -16,7 +17,7 @@ final class AppBadge extends StatelessWidget {
     this.tone = AppBadgeTone.neutral,
     this.icon,
     this.onDeleted,
-    this.deleteTooltip = 'Remove',
+    this.deleteTooltip,
     this.maxWidth,
     super.key,
   });
@@ -25,13 +26,15 @@ final class AppBadge extends StatelessWidget {
   final AppBadgeTone tone;
   final IconData? icon;
   final VoidCallback? onDeleted;
-  final String deleteTooltip;
+  final String? deleteTooltip;
   final double? maxWidth;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
+    final String removeLabel =
+        deleteTooltip ?? context.tr('kit.badge.remove', 'Remove');
     final (Color background, Color foreground) = switch (tone) {
       AppBadgeTone.neutral => (
         colors.surfaceContainerHighest,
@@ -77,10 +80,10 @@ final class AppBadge extends StatelessWidget {
             Flexible(child: text),
             if (onDeleted != null)
               Tooltip(
-                message: deleteTooltip,
+                message: removeLabel,
                 child: Semantics(
                   button: true,
-                  label: deleteTooltip,
+                  label: removeLabel,
                   excludeSemantics: true,
                   onTap: onDeleted,
                   child: InkWell(

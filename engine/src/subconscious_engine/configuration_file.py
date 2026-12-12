@@ -98,7 +98,9 @@ def write_template(path: Path, *, overwrite: bool = False) -> None:
                 # force_relay is a test/diagnostic switch (skips WebRTC); leave it off.
                 "force_relay": False,
                 "auto_approve_account_devices": True,
-                # Everything is off until a tool is named here (webrtc.md section 8).
+                # Trusted peers may use this node's tools. A tool named here follows its mode
+                # (off, ask or allow); the others ask first, except read-only platform tools
+                # (webrtc.md section 8).
                 "remote_tools": {
                     "tools": {}, "filesystem_roots": [], "call_timeout_seconds": 60,
                     "max_result_bytes": 262144, "max_concurrent_calls": 4,

@@ -17,9 +17,19 @@ MUTATION = UPDATE
 
 _EXPLICIT: dict[str, str] = {
     "calculate": READ, "convert_units": READ, "convert_timezone": READ,
-    "remember": CREATE, "search_knowledge": READ,
+    "remember": CREATE, "search_knowledge": READ, "inspect_workspace_file": READ,
     "complete_todo": UPDATE, "replace_in_file": UPDATE, "run_command": UPDATE,
     "forget": DELETE, "forget_all": DELETE,
+    # Web tools (tools.web_tools): a page read is a read; an arbitrary API call may change things.
+    "fetch_url": READ, "http_request": UPDATE,
+    # Linked accounts and agent access (services.connection_tools / services.agent_access_tools).
+    "add_connection": CREATE, "remove_connection": DELETE, "sign_in_connection": UPDATE,
+    "request_connection_credential": UPDATE,
+    "list_connections": READ, "search_connection_providers": READ,
+    "get_agent_access": READ, "list_agent_triggers": READ,
+    "set_agent_directories": UPDATE, "set_agent_tool_groups": UPDATE,
+    "grant_agent_connection": UPDATE, "revoke_agent_connection": UPDATE,
+    "create_agent_trigger": CREATE, "update_agent_trigger": UPDATE, "delete_agent_trigger": DELETE,
     # Tool/skill management (see services.tool_management; approval is forced for these anyway).
     "test_configured_tool": UPDATE, "connect_tool": UPDATE, "disconnect_tool": UPDATE,
     "add_mcp_server": CREATE, "add_cli_tool": CREATE, "create_skill": CREATE,
@@ -36,6 +46,15 @@ _EXPLICIT: dict[str, str] = {
     # Persistent ACP agent sessions (services.acp_session_tools). Ending one never asks.
     "start_agent_session": UPDATE, "send_agent_session": UPDATE, "end_agent_session": UPDATE,
     "list_agent_sessions": READ,
+    # Desktop control (desktop.tools). Approving desktop_request_control is the consent for the
+    # rest of the group, which is gated by the session instead of asking on every call.
+    "desktop_request_control": UPDATE, "desktop_end_control": UPDATE, "desktop_capabilities": READ,
+    "desktop_observe": READ, "desktop_list_windows": READ, "desktop_wait": READ,
+    # The meeting note taker (meetings.tools); turning it on is always the user's decision.
+    "get_meeting_notes_status": READ, "enable_meeting_notes": UPDATE, "disable_meeting_notes": UPDATE,
+    # Custom app themes (services.theme_tools): cosmetic and reversible, so none forces approval.
+    "theme_list": READ, "theme_get": READ, "theme_create": CREATE, "theme_update": UPDATE,
+    "theme_delete": DELETE, "theme_apply": UPDATE, "theme_set_borders": UPDATE,
 }
 # Read-only tools that exist only because of the Subconscious platform: they read the app's
 # own state (workspace data, configuration, skills, the files the user put in this turn) or are
@@ -46,14 +65,20 @@ PLATFORM_READ_TOOLS: frozenset[str] = frozenset({
     # tool and skill management (listing only; the mutating ones stay approval-gated)
     "list_configured_tools", "get_configured_tool", "list_skills", "get_skill_info", "read_skill",
     "list_agent_sessions", "list_agents", "get_agent", "get_agent_graph", "check_agent_graph",
+    "list_connections", "get_agent_access", "list_agent_triggers",
     # workspace data
     "list_todos", "recall", "list_memories", "list_contacts", "find_contact",
-    "search_knowledge",
+    "search_knowledge", "search_knowledge_graph",
     # this turn's context
     "list_context_files", "read_context_file", "read_attachment",
     # pure computation
     "get_current_time", "get_current_date", "convert_timezone", "list_common_timezones",
     "calculate", "convert_units", "list_supported_units",
+    # reports what desktop control supports; touches nothing
+    "desktop_capabilities",
+    "get_meeting_notes_status",
+    # the app's themes (reading only)
+    "theme_list", "theme_get",
 })
 _PREFIXES: tuple[tuple[str, str], ...] = (
     (("add_", "create_", "insert_", "new_"), CREATE),
@@ -105,6 +130,14 @@ NEVER_REMEMBER: frozenset[str] = frozenset({
     # api.websocket._UI_TOOL_NAMES
     "set_ui_theme_color", "set_ui_lighting_mode", "open_ui_workspace_file", "navigate_ui",
     "set_workspace_builtin_tool_enabled",
+    # desktop.tools.FORCED_APPROVAL: letting an assistant drive the screen is always the user's call
+    "desktop_request_control",
+    "enable_meeting_notes",
+    # services.connection_tools.FORCED_APPROVAL: linking an account is always the user's decision
+    "add_connection", "remove_connection", "sign_in_connection", "request_connection_credential",
+    # services.agent_access_tools.FORCED_APPROVAL: what an agent may reach, and when it runs alone
+    "set_agent_directories", "set_agent_tool_groups", "grant_agent_connection", "revoke_agent_connection",
+    "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger",
 })
 MAX_TOOL_NAME = 200
 MAX_TOOL_POLICIES = 500

@@ -189,7 +189,12 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
       if (mounted) {
         setState(() {
           _isLoadingOptions = false;
-          _error = StateError('The Subconscious engine is not connected.');
+          _error = StateError(
+            context.tr(
+              'dashboard.workspace.engineNotConnected',
+              'The Subconscious engine is not connected.',
+            ),
+          );
         });
       }
       return;
@@ -264,15 +269,27 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     if (path == null) {
       setState(
         () => _error = raw.isEmpty
-            ? 'Enter an absolute folder path before adding it.'
-            : 'Workspace paths must be fully-qualified absolute paths: $raw',
+            ? context.tr(
+                'dashboard.workspace.pathEmpty',
+                'Enter an absolute folder path before adding it.',
+              )
+            : context.tr(
+                'dashboard.workspace.pathNotAbsolute',
+                'Workspace paths must be fully-qualified absolute paths: {path}',
+                args: <String, Object?>{'path': raw},
+              ),
       );
       return;
     }
     if (_paths.any(
       (String existing) => existing.toLowerCase() == path.toLowerCase(),
     )) {
-      setState(() => _error = 'That workspace path is already allowed.');
+      setState(
+        () => _error = context.tr(
+          'dashboard.workspace.pathDuplicate',
+          'That workspace path is already allowed.',
+        ),
+      );
       return;
     }
     _change(() {
@@ -303,7 +320,12 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     final RestEngineClient? client = widget.controller.repository?.rest;
     if (client == null) {
       setState(
-        () => _error = StateError('The Subconscious engine is not connected.'),
+        () => _error = StateError(
+          context.tr(
+            'dashboard.workspace.engineNotConnected',
+            'The Subconscious engine is not connected.',
+          ),
+        ),
       );
       return;
     }
@@ -426,14 +448,23 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
         await showAppDialog<bool>(
           context: context,
           builder: (BuildContext context) => AppDialog(
-            title: 'Delete workspace?',
+            title: context.tr(
+              'dashboard.workspace.deleteTitle',
+              'Delete workspace?',
+            ),
             content: Text(
-              'Delete “${widget.workspace.name}”? This also deletes its threads and agents and cannot be undone.',
+              context.tr(
+                'dashboard.workspace.deleteBody',
+                'Delete “{name}”? This also deletes its threads and agents and cannot be undone.',
+                args: <String, Object?>{'name': widget.workspace.name},
+              ),
             ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
+                child: Text(
+                  context.tr('dashboard.workspace.cancel', 'Cancel'),
+                ),
               ),
               FilledButton(
                 style: FilledButton.styleFrom(
@@ -441,7 +472,9 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
                   foregroundColor: Theme.of(context).colorScheme.onError,
                 ),
                 onPressed: () => Navigator.pop(context, true),
-                child: const Text('Delete'),
+                child: Text(
+                  context.tr('dashboard.workspace.delete', 'Delete'),
+                ),
               ),
             ],
           ),
@@ -512,22 +545,36 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       AppTextField(
-                        label: 'Name',
+                        label: context.tr('dashboard.workspace.name', 'Name'),
                         controller: _nameController,
                         enabled: !_isBusy,
                         textInputAction: TextInputAction.next,
-                        hintText: 'Workspace name',
+                        hintText: context.tr(
+                          'dashboard.workspace.nameHint',
+                          'Workspace name',
+                        ),
                       ),
                       AppTextField(
-                        label: 'Description',
+                        label: context.tr(
+                          'dashboard.workspace.description',
+                          'Description',
+                        ),
                         controller: _descriptionController,
                         enabled: !_isBusy,
                         minLines: 4,
                         maxLines: 8,
-                        hintText: 'Optional description',
+                        hintText: context.tr(
+                          'dashboard.workspace.descriptionHint',
+                          'Optional description',
+                        ),
                       ),
-                      AppFieldLabel('Default model'),
-                      _buildModelPicker(),
+                      AppFieldLabel(
+                        context.tr(
+                          'dashboard.workspace.defaultModel',
+                          'Default model',
+                        ),
+                      ),
+                      _buildModelPicker(context),
                       _buildPathEditor(context, colors),
                       ApprovalPolicyEditor(
                         policy: _policy,
@@ -537,9 +584,17 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
                         onChanged: (ApprovalPolicy value) =>
                             _change(() => _policy = value),
                       ),
-                      AppFieldLabel('Tool allow list'),
+                      AppFieldLabel(
+                        context.tr(
+                          'dashboard.workspace.toolAllowList',
+                          'Tool allow list',
+                        ),
+                      ),
                       Text(
-                        'Choose the built-in tool groups and individual functions this workspace may offer to agents. Thread policies may further restrict or override this default.',
+                        context.tr(
+                          'dashboard.workspace.toolAllowListHelp',
+                          'Choose the built-in tool groups and individual functions this workspace may offer to agents. Thread policies may further restrict or override this default.',
+                        ),
                         style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: colors.onSurfaceVariant),
                       ),
@@ -579,7 +634,11 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
                       if (_error case final Object error) ...<Widget>[
                         const SizedBox(height: 16),
                         Text(
-                          'Workspace operation failed: $error',
+                          context.tr(
+                            'dashboard.workspace.operationFailed',
+                            'Workspace operation failed: {error}',
+                            args: <String, Object?>{'error': error},
+                          ),
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: colors.error),
                         ),
@@ -606,12 +665,18 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 750),
         child: AppPanelHeader(
-          title: 'Edit workspace',
+          title: context.tr(
+            'dashboard.workspace.editTitle',
+            'Edit workspace',
+          ),
           horizontalPadding: 0,
           actions: <Widget>[
             AppIconButton(
               outlined: true,
-              tooltip: 'Delete workspace',
+              tooltip: context.tr(
+                'dashboard.workspace.deleteTooltip',
+                'Delete workspace',
+              ),
               onPressed: _isBusy || !widget.controller.isConnected
                   ? null
                   : _confirmDelete,
@@ -621,7 +686,10 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
             ),
             AppIconButton(
               outlined: true,
-              tooltip: 'Save workspace',
+              tooltip: context.tr(
+                'dashboard.workspace.saveTooltip',
+                'Save workspace',
+              ),
               onPressed: _canSave ? _save : null,
               busy: _isSaving,
               icon: FluentIcons.save_20_regular,
@@ -632,7 +700,7 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
     ),
   );
 
-  Widget _buildModelPicker() {
+  Widget _buildModelPicker(BuildContext context) {
     final String? value = _selectedModelId?.trim().isNotEmpty ?? false
         ? _selectedModelId
         : null;
@@ -642,7 +710,12 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
       key: ValueKey<String>('model:${value ?? ''}'),
       value: value,
       hint: Text(
-        _models.isEmpty ? 'No models available' : 'Select a model',
+        _models.isEmpty
+            ? context.tr(
+                'dashboard.workspace.noModels',
+                'No models available',
+              )
+            : context.tr('dashboard.workspace.selectModel', 'Select a model'),
         overflow: TextOverflow.ellipsis,
       ),
       items: <DropdownMenuItem<String>>[
@@ -672,9 +745,17 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
   Widget _buildPathEditor(BuildContext context, ColorScheme colors) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
-      AppFieldLabel('RAG & workspace folders'),
+      AppFieldLabel(
+        context.tr(
+          'dashboard.workspace.foldersLabel',
+          'RAG & workspace folders',
+        ),
+      ),
       Text(
-        'These folders appear in the Files view and, when RAG is enabled, are indexed daily for semantic RAG so the model can choose to search their content. Sensitive files are represented by name only.',
+        context.tr(
+          'dashboard.workspace.foldersHelp',
+          'These folders appear in the Files view. When RAG is enabled, the assistant can search the folder tree and the files you open or use often. Nothing leaves your device, and sensitive files are never read.',
+        ),
         style: Theme.of(context).textTheme.bodySmall
             ?.copyWith(color: colors.onSurfaceVariant),
       ),
@@ -691,7 +772,10 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
         actions: <Widget>[
           AppIconButton(
             outlined: true,
-            tooltip: 'Add workspace path',
+            tooltip: context.tr(
+              'dashboard.workspace.addPath',
+              'Add workspace path',
+            ),
             onPressed: _canAddPath ? _addPath : null,
             icon: FluentIcons.add_20_regular,
           ),
@@ -701,7 +785,10 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(
-            'No workspace folders have been added yet.',
+            context.tr(
+              'dashboard.workspace.noFolders',
+              'No workspace folders have been added yet.',
+            ),
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: colors.onSurfaceVariant),
           ),
@@ -710,12 +797,12 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
         for (int rootIndex = 0; rootIndex < _paths.length; rootIndex++)
           Padding(
             padding: const EdgeInsets.only(top: AppSpacing.row),
-            child: _buildPathRow(rootIndex, _paths[rootIndex]),
+            child: _buildPathRow(context, rootIndex, _paths[rootIndex]),
           ),
     ],
   );
 
-  Widget _buildPathRow(int rootIndex, String path) {
+  Widget _buildPathRow(BuildContext context, int rootIndex, String path) {
     final bool ragEnabled = _isRagEnabled(path);
     final bool isReindexing = _reindexingRootIndexes.contains(rootIndex);
     return AppListRow(
@@ -735,12 +822,20 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
             onChanged: _canPersistRag
                 ? (bool enabled) => unawaited(_toggleRag(path, enabled))
                 : null,
-            semanticLabel: 'Enable RAG for $path',
+            semanticLabel: context.tr(
+              'dashboard.workspace.enableRag',
+              'Enable RAG for {path}',
+              args: <String, Object?>{'path': path},
+            ),
           ),
           AppSpacing.controlGap,
           AppIconButton(
             outlined: true,
-            tooltip: 'Reindex workspace folder: $path',
+            tooltip: context.tr(
+              'dashboard.workspace.reindexFolder',
+              'Reindex workspace folder: {path}',
+              args: <String, Object?>{'path': path},
+            ),
             onPressed: _isBusy || !widget.controller.isConnected || !ragEnabled
                 ? null
                 : () => unawaited(_reindexRoot(rootIndex, path)),
@@ -750,7 +845,11 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
           AppSpacing.controlGap,
           AppIconButton(
             outlined: true,
-            tooltip: 'Remove workspace path: $path',
+            tooltip: context.tr(
+              'dashboard.workspace.removePath',
+              'Remove workspace path: {path}',
+              args: <String, Object?>{'path': path},
+            ),
             onPressed: _isBusy ? null : () => _removePath(path),
             icon: FluentIcons.dismiss_20_regular,
           ),
@@ -772,13 +871,22 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
         actions: <Widget>[
           AppIconButton(
             outlined: true,
-            tooltip: 'Copy workspace UUID',
+            tooltip: context.tr(
+              'dashboard.workspace.copyUuid',
+              'Copy workspace UUID',
+            ),
             onPressed: () async {
               await Clipboard.setData(
                 ClipboardData(text: widget.workspace.uuid),
               );
               if (context.mounted) {
-                showAppSnack(context, 'Workspace UUID copied');
+                showAppSnack(
+                  context,
+                  context.tr(
+                    'dashboard.workspace.uuidCopied',
+                    'Workspace UUID copied',
+                  ),
+                );
               }
             },
             icon: FluentIcons.copy_20_regular,
@@ -793,7 +901,9 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                AppFieldLabel('Created'),
+                AppFieldLabel(
+                  context.tr('dashboard.workspace.created', 'Created'),
+                ),
                 Text(_formatDate(widget.workspace.createdAt)),
               ],
             ),
@@ -802,7 +912,9 @@ final class _WorkspaceDetailsPanelState extends State<_WorkspaceDetailsPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                AppFieldLabel('Updated'),
+                AppFieldLabel(
+                  context.tr('dashboard.workspace.updated', 'Updated'),
+                ),
                 Text(_formatDate(widget.workspace.updatedAt)),
               ],
             ),
@@ -981,12 +1093,18 @@ final class _WorkspaceCreatePanelState extends State<_WorkspaceCreatePanel> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 750),
                 child: AppPanelHeader(
-                  title: 'New workspace',
+                  title: context.tr(
+                    'dashboard.workspace.newTitle',
+                    'New workspace',
+                  ),
                   horizontalPadding: 0,
                   actions: <Widget>[
                     AppIconButton(
                       outlined: true,
-                      tooltip: 'Cancel workspace creation',
+                      tooltip: context.tr(
+                        'dashboard.workspace.cancelCreation',
+                        'Cancel workspace creation',
+                      ),
                       onPressed: _isCreating
                           ? null
                           : widget.controller.cancelWorkspaceCreation,
@@ -994,7 +1112,10 @@ final class _WorkspaceCreatePanelState extends State<_WorkspaceCreatePanel> {
                     ),
                     AppIconButton(
                       outlined: true,
-                      tooltip: 'Create workspace',
+                      tooltip: context.tr(
+                        'dashboard.workspace.createTooltip',
+                        'Create workspace',
+                      ),
                       onPressed: _canCreate ? _create : null,
                       busy: _isCreating,
                       icon: FluentIcons.add_20_regular,
@@ -1015,26 +1136,39 @@ final class _WorkspaceCreatePanelState extends State<_WorkspaceCreatePanel> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       AppTextField(
-                        label: 'Name',
+                        label: context.tr('dashboard.workspace.name', 'Name'),
                         controller: _nameController,
                         autofocus: true,
                         enabled: !_isCreating,
                         textInputAction: TextInputAction.next,
                         onSubmitted: (_) => _create(),
-                        hintText: 'Workspace name',
+                        hintText: context.tr(
+                          'dashboard.workspace.nameHint',
+                          'Workspace name',
+                        ),
                       ),
                       AppTextField(
-                        label: 'Description',
+                        label: context.tr(
+                          'dashboard.workspace.description',
+                          'Description',
+                        ),
                         controller: _descriptionController,
                         enabled: !_isCreating,
                         minLines: 4,
                         maxLines: 8,
-                        hintText: 'Optional description',
+                        hintText: context.tr(
+                          'dashboard.workspace.descriptionHint',
+                          'Optional description',
+                        ),
                       ),
                       if (_error case final Object error) ...<Widget>[
                         const SizedBox(height: 16),
                         Text(
-                          "Couldn't create workspace: $error",
+                          context.tr(
+                            'dashboard.workspace.createFailed',
+                            "Couldn't create workspace: {error}",
+                            args: <String, Object?>{'error': error},
+                          ),
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: colors.error),
                         ),
@@ -1057,7 +1191,14 @@ final class _WorkspaceUnavailablePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ColoredBox(
     color: Theme.of(context).colorScheme.surface,
-    child: const Center(child: Text('Select a workspace to view its details.')),
+    child: Center(
+      child: Text(
+        context.tr(
+          'dashboard.workspace.selectToView',
+          'Select a workspace to view its details.',
+        ),
+      ),
+    ),
   );
 }
 
@@ -1071,10 +1212,16 @@ final class _UtilityPanel extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Text('Utility panel', style: Theme.of(context).textTheme.titleMedium),
+          AppHeading(
+            context.tr('dashboard.utility.title', 'Utility panel'),
+            level: 1,
+          ),
           const SizedBox(height: 8),
           Text(
-            'Preview · Terminal — coming soon',
+            context.tr(
+              'dashboard.utility.comingSoon',
+              'Preview · Terminal — coming soon',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

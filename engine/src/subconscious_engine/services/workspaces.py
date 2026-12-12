@@ -44,6 +44,9 @@ class WorkspaceService:
     async def update(self, row: Workspace, request: CreateWorkspaceRequest) -> WorkspaceDto:
         values = request.model_dump(by_alias=False)
         values["approval_config"] = keep_remembered(row.approval_config, values.get("approval_config"))
+        if "rag_scopes" not in request.model_fields_set:
+            # An older client saving the whole workspace must not silently lift a restriction.
+            values.pop("rag_scopes")
         for key, value in values.items():
             setattr(row, key, value)
         row.updated_at = utc_now()

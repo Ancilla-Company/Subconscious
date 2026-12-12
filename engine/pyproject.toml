@@ -27,12 +27,12 @@ dependencies = [
   "pydantic==2.12.4",
   "pydantic-ai==1.51.0",
   "pydantic-graph==1.51.0",
-  "sentence-transformers==5.6.1",
   "sqlalchemy==2.0.45",
   "starlette==0.47.3",
   "uvicorn==0.40.0",
   "websockets==15.0.1",
   "huggingface_hub[hf_xet]",
+  "sherpa-onnx==2.0.3",
 ]
 
 [project.scripts]
@@ -43,7 +43,7 @@ subconscious-engine = "subconscious_engine.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-subconscious_engine = ["*.ico", "graphs/*.json"]
+subconscious_engine = ["*.ico", "graphs/*.json", "locales/*.json"]
 
 [project.optional-dependencies]
 test = [
@@ -52,6 +52,31 @@ test = [
 e2e = [
   "pytest==8.3.5",
   "selenium==4.39.0",
+]
+# Desktop control: screen capture, input and the accessibility tree. Each platform installs
+# only its own libraries. The engine offers no desktop tools when these are missing.
+desktop = [
+  "mss==10.2.0",
+  "pynput==1.8.2",
+  "uiautomation==2.0.29; sys_platform == 'win32'",
+  "pyobjc-framework-Quartz==13.1; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices==13.1; sys_platform == 'darwin'",
+  "python-xlib==0.33; sys_platform == 'linux'",
+]
+# Meeting recording: the microphone and (on Windows and Linux) the audio the computer plays.
+meetings = [
+  "soundcard==0.4.6",
+]
+# Reading text from screenshots. Windows and macOS use the operating system's own OCR; Linux
+# needs the tesseract program installed as well.
+ocr = [
+  "winrt-Windows.Media.Ocr==3.2.1; sys_platform == 'win32'",
+  "winrt-Windows.Graphics.Imaging==3.2.1; sys_platform == 'win32'",
+  "winrt-Windows.Storage.Streams==3.2.1; sys_platform == 'win32'",
+  "winrt-Windows.Globalization==3.2.1; sys_platform == 'win32'",
+  "winrt-Windows.Foundation.Collections==3.2.1; sys_platform == 'win32'",
+  "pyobjc-framework-Vision==13.1; sys_platform == 'darwin'",
+  "pytesseract==0.3.13; sys_platform == 'linux'",
 ]
 
 [tool.pytest.ini_options]

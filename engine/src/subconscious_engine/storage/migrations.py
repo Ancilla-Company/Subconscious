@@ -202,6 +202,28 @@ def _migration_11_agent_graph(connection: Connection) -> None:
         _add_column(connection, "agents", "skills_config", "TEXT")
 
 
+def _migration_12_rag_scopes(connection: Connection) -> None:
+    """``rag_scopes``: per-directory RAG/knowledge-graph allowlists on workspaces, agents and
+    threads. All nullable: NULL means "no restriction at this layer", so existing rows keep
+    their meaning."""
+    tables = inspect(connection).get_table_names()
+    for table in ("workspaces", "threads", "agents"):
+        if table in tables:
+            _add_column(connection, table, "rag_scopes", "TEXT")
+
+
+def _migration_13_connections(connection: Connection) -> None:
+    """``connections`` and ``agent_connections`` are new tables; ``create_all`` (run after the
+    migrations) creates them, so there is nothing to alter."""
+    del connection
+
+
+def _migration_14_connection_website(connection: Connection) -> None:
+    """``connections.website`` (the logo source) for databases that already have the table."""
+    if "connections" in inspect(connection).get_table_names():
+        _add_column(connection, "connections", "website", "TEXT")
+
+
 MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (1, "hive_sync", _migration_1_hive_sync),
     (2, "remote_tool_audit", _migration_2_remote_tool_audit),
@@ -214,6 +236,9 @@ MIGRATIONS: tuple[tuple[int, str, Migration], ...] = (
     (9, "agent_threads", _migration_9_agent_threads),
     (10, "message_telemetry", _migration_10_message_telemetry),
     (11, "agent_graph", _migration_11_agent_graph),
+    (12, "rag_scopes", _migration_12_rag_scopes),
+    (13, "connections", _migration_13_connections),
+    (14, "connection_website", _migration_14_connection_website),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

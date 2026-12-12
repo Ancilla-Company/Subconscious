@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 final class WorkspaceImagePreview extends StatelessWidget {
   const WorkspaceImagePreview({
@@ -33,7 +34,13 @@ final class WorkspaceImagePreview extends StatelessWidget {
                 BuildContext context,
                 Object error,
                 StackTrace? stack,
-              ) => Text('Unable to preview image: $error'),
+              ) => Text(
+                context.tr(
+                  'context.preview.imageFailed',
+                  'Unable to preview image: {error}',
+                  args: <String, Object?>{'error': error},
+                ),
+              ),
             ),
     ),
   );

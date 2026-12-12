@@ -4,6 +4,7 @@ import 'package:shared_ui_kit/shared_ui_kit.dart';
 import 'package:unified_app/features/editor/presentation/file_tab_button.dart';
 
 void main() {
+
   testWidgets(
     'the close button sits inside the tab with room above and below',
     (WidgetTester tester) async {
@@ -32,5 +33,6 @@ void main() {
       expect(tab.bottom - close.bottom, closeTo(close.top - tab.top, 0.5));
       expect(tab.right - close.right, closeTo(close.top - tab.top, 1));
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }

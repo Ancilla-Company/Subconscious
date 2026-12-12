@@ -227,6 +227,47 @@ class EncryptedModelConfigurationStore:
             return {key for key, value in section.items() if isinstance(value, dict) and value.get("tokens")}
         return await asyncio.to_thread(self._locked, operation)
 
+    # --- secrets of linked accounts (connections) ----------------------------------------------
+    # ``connection_secrets: {connection uuid: {"secret", "username"}}``. Only the engine reads
+    # these, to inject a credential into a request; no API or tool ever returns them.
+    async def get_connection_secret(self, identifier: str) -> dict[str, Any]:
+        def operation() -> dict[str, Any]:
+            section = self._read_unlocked().get("connection_secrets")
+            value = section.get(identifier) if isinstance(section, dict) else None
+            return dict(value) if isinstance(value, dict) else {}
+        return await asyncio.to_thread(self._locked, operation)
+
+    async def set_connection_secret(self, identifier: str, secret: str, username: str | None = None) -> None:
+        def operation() -> None:
+            secrets = self._read_unlocked()
+            section = secrets.get("connection_secrets")
+            if not isinstance(section, dict):
+                section = {}
+                secrets["connection_secrets"] = section
+            entry: dict[str, Any] = {"secret": secret}
+            if username:
+                entry["username"] = username
+            section[identifier] = entry
+            self._write_unlocked(secrets)
+        await asyncio.to_thread(self._locked, operation)
+
+    async def clear_connection_secret(self, identifier: str) -> None:
+        def operation() -> None:
+            secrets = self._read_unlocked()
+            section = secrets.get("connection_secrets")
+            if isinstance(section, dict) and identifier in section:
+                del section[identifier]
+                self._write_unlocked(secrets)
+        await asyncio.to_thread(self._locked, operation)
+
+    async def get_connection_secret_ids(self) -> set[str]:
+        def operation() -> set[str]:
+            section = self._read_unlocked().get("connection_secrets")
+            if not isinstance(section, dict):
+                return set()
+            return {key for key, value in section.items() if isinstance(value, dict) and value.get("secret")}
+        return await asyncio.to_thread(self._locked, operation)
+
     async def has_tool_oauth_tokens(self, identifier: str) -> bool:
         return bool((await self.get_tool_oauth(identifier)).get("tokens"))
 

@@ -4,11 +4,14 @@ import 'dart:math';
 
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import 'extension_host.dart';
 
-const String _sameAccount =
-    'Sign this engine in to the same account in the desktop app, then retry.';
+String get _sameAccount => trs(
+  'extension.sameAccount',
+  'Sign this engine in to the same account in the desktop app, then retry.',
+);
 
 /// A pairing step failed; [message] is ready to show to the user.
 final class PairingException implements Exception {
@@ -113,8 +116,12 @@ final class ExtensionPairing {
   }) async {
     final String? nodeId = engine.nodeId;
     if (nodeId == null) {
-      throw const PairingException(
-        'This engine is not linked to an account yet. $_sameAccount',
+      throw PairingException(
+        trs(
+          'extension.notLinked',
+          'This engine is not linked to an account yet. {sameAccount}',
+          args: <String, Object?>{'sameAccount': _sameAccount},
+        ),
         409,
       );
     }
@@ -146,8 +153,11 @@ final class ExtensionPairing {
           )
           .timeout(pairTimeout);
     } on Object {
-      throw const PairingException(
-        'No engine found. Start the Subconscious desktop app, then retry.',
+      throw PairingException(
+        trs(
+          'extension.noEngineFound',
+          'No engine found. Start the Subconscious desktop app, then retry.',
+        ),
         0,
       );
     }
@@ -161,11 +171,18 @@ final class ExtensionPairing {
     try {
       decoded = jsonDecode(response.body);
     } on FormatException {
-      throw const PairingException('The engine returned an invalid answer.');
+      throw PairingException(
+        trs('extension.invalidAnswer', 'The engine returned an invalid answer.'),
+      );
     }
     final Object? token = decoded is Map ? decoded['token'] : null;
     if (token is! String || token.isEmpty) {
-      throw const PairingException('The engine did not return a client token.');
+      throw PairingException(
+        trs(
+          'extension.noClientToken',
+          'The engine did not return a client token.',
+        ),
+      );
     }
     final Map<dynamic, dynamic> body = decoded! as Map;
     final ExtensionConnection connection = ExtensionConnection(
@@ -187,27 +204,54 @@ final class ExtensionPairing {
   static String _assertionMessage(HiveApiException error) {
     switch (error.statusCode) {
       case 404:
-        return 'This engine is not registered to your account. $_sameAccount';
+        return trs(
+          'extension.notRegistered',
+          'This engine is not registered to your account. {sameAccount}',
+          args: <String, Object?>{'sameAccount': _sameAccount},
+        );
       case 403:
-        return 'This engine was removed from your account. Sign it in again '
-            'in the desktop app.';
+        return trs(
+          'extension.removedFromAccount',
+          'This engine was removed from your account. Sign it in again '
+              'in the desktop app.',
+        );
       case 429:
-        return 'Too many pairing attempts. Wait a minute, then retry.';
+        return trs(
+          'extension.tooManyAttempts',
+          'Too many pairing attempts. Wait a minute, then retry.',
+        );
       case 401:
-        return 'Your session expired. Sign in again.';
+        return trs(
+          'account.panel.sessionExpired',
+          'Your session expired. Sign in again.',
+        );
     }
     return error.message;
   }
 
   static String _engineMessage(int status, String body) => switch (status) {
     401 => _sameAccount,
-    403 =>
+    403 => trs(
+      'extension.engineRefused',
       'The engine refused this extension. Update the desktop app, then retry.',
-    404 => 'The pairing code expired or was already used. Retry.',
-    429 => 'Too many pairing attempts. Wait a minute, then retry.',
-    503 =>
+    ),
+    404 => trs(
+      'extension.codeExpired',
+      'The pairing code expired or was already used. Retry.',
+    ),
+    429 => trs(
+      'extension.tooManyAttempts',
+      'Too many pairing attempts. Wait a minute, then retry.',
+    ),
+    503 => trs(
+      'extension.serverUnreachable',
       'The engine could not reach the Subconscious server. Check your '
           'connection, then retry.',
-    _ => 'Pairing failed (status $status).',
+    ),
+    _ => trs(
+      'extension.pairingFailedStatus',
+      'Pairing failed (status {status}).',
+      args: <String, Object?>{'status': status},
+    ),
   };
 }

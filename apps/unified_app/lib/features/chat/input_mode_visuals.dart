@@ -20,7 +20,15 @@ String inputModeSentence(List<InputMode> modes) {
     for (final InputMode mode in modes) mode.label.toLowerCase(),
   ];
   if (names.length < 2) return names.join();
-  return '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+  return trs(
+    'chat.inputModes.and',
+    '{list} and {last}',
+    args: <String, Object?>{
+      'list': names.sublist(0, names.length - 1).join(', '),
+      'last': names.last,
+    },
+  );
+
 }
 
 /// The inputs beyond text, as picker icons. Text is every model's input, so a

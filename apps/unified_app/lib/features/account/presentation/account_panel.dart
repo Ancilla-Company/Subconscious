@@ -47,8 +47,8 @@ final class AccountPanel extends StatelessWidget {
                   alignment: Alignment.center,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 750),
-                    child: const AppPanelHeader(
-                      title: 'Account',
+                    child: AppPanelHeader(
+                      title: context.tr('account.panel.title', 'Account'),
                       horizontalPadding: 0,
                     ),
                   ),
@@ -120,7 +120,10 @@ final class _SignedInAccount extends StatelessWidget {
         ],
         if (user.connectedProviders.isNotEmpty) ...<Widget>[
           const SizedBox(height: 16),
-          Text('Connected providers', style: theme.textTheme.labelLarge),
+          Text(
+            context.tr('account.panel.connectedProviders', 'Connected providers'),
+            style: theme.textTheme.labelLarge,
+          ),
           const SizedBox(height: 4),
           Text(user.connectedProviders.join(', ')),
         ],
@@ -129,7 +132,7 @@ final class _SignedInAccount extends StatelessWidget {
     final Widget signOutButton = FilledButton.tonalIcon(
       onPressed: controller.isBusy ? null : controller.signOut,
       icon: const Icon(FluentIcons.sign_out_20_regular),
-      label: const Text('Sign out'),
+      label: Text(context.tr('account.panel.signOut', 'Sign out')),
     );
 
     return Column(
@@ -177,7 +180,10 @@ final class _SignedInAccount extends StatelessWidget {
         Row(
           children: <Widget>[
             Expanded(
-              child: Text('Devices', style: theme.textTheme.titleMedium),
+              child: AppSectionHeading(
+                title: context.tr('account.panel.devices', 'Devices'),
+                topSpace: 0,
+              ),
             ),
             DevicesRefreshButton(account: controller),
           ],
@@ -214,8 +220,14 @@ final class _AnonymousAccountState extends State<_AnonymousAccount> {
     children: <Widget>[
       Text(
         widget.controller.usesServerAccount
-            ? 'Sign in to your Subconscious account to reach your engines from this device. Your data stays on your own computers.'
-            : 'Sign in to connect this desktop app to your Subconscious account. Your local engine remains private and uses its own joining token.',
+            ? context.tr(
+                'account.panel.introServer',
+                'Sign in to your Subconscious account to reach your engines from this device. Your data stays on your own computers.',
+              )
+            : context.tr(
+                'account.panel.introDesktop',
+                'Sign in to connect this desktop app to your Subconscious account. Your local engine remains private and uses its own joining token.',
+              ),
       ),
       const SizedBox(height: 20),
       if (_forgotPassword)
@@ -229,14 +241,14 @@ final class _AnonymousAccountState extends State<_AnonymousAccount> {
         )
       else ...<Widget>[
         AppSegmentedControl<_AccountForm>(
-          segments: const <AppSegment<_AccountForm>>[
+          segments: <AppSegment<_AccountForm>>[
             AppSegment<_AccountForm>(
               value: _AccountForm.signIn,
-              label: 'Sign in',
+              label: context.tr('account.panel.signIn', 'Sign in'),
             ),
             AppSegment<_AccountForm>(
               value: _AccountForm.signUp,
-              label: 'Create account',
+              label: context.tr('account.panel.createAccount', 'Create account'),
             ),
           ],
           selected: _form,
@@ -313,7 +325,9 @@ final class _SignInFormState extends State<_SignInForm> {
             onPressed: widget.controller.isBusy
                 ? null
                 : () => widget.onForgotPassword(_email.text.trim()),
-            child: const Text('Forgot password?'),
+            child: Text(
+              context.tr('account.panel.forgotPassword', 'Forgot password?'),
+            ),
           ),
         ),
         const SizedBox(height: 4),
@@ -321,7 +335,11 @@ final class _SignInFormState extends State<_SignInForm> {
         const SizedBox(height: 8),
         FilledButton(
           onPressed: widget.controller.isBusy ? null : _submit,
-          child: Text(widget.controller.isBusy ? 'Signing in…' : 'Sign in'),
+          child: Text(
+            widget.controller.isBusy
+                ? context.tr('account.panel.signingIn', 'Signing in…')
+                : context.tr('account.panel.signIn', 'Sign in'),
+          ),
         ),
       ],
     ),
@@ -419,7 +437,10 @@ final class _SignupFormState extends State<_SignupForm> {
         _EmailField(controller: _email, enabled: !widget.controller.isBusy),
         if (_codeRequested) ...<Widget>[
           AppTextField(
-            label: 'Verification code',
+            label: context.tr(
+              'account.panel.verificationCode',
+              'Verification code',
+            ),
             controller: _code,
             enabled: !widget.controller.isBusy,
             keyboardType: TextInputType.number,
@@ -429,17 +450,29 @@ final class _SignupFormState extends State<_SignupForm> {
             autocorrect: false,
             enableSuggestions: false,
             textInputAction: TextInputAction.next,
-            hintText: 'Code from your email',
+            hintText: context.tr(
+              'account.panel.codeFromEmail',
+              'Code from your email',
+            ),
             validator: (String? value) => value == null || value.trim().isEmpty
-                ? 'Enter the code from your email.'
+                ? context.tr(
+                    'account.panel.enterCode',
+                    'Enter the code from your email.',
+                  )
                 : null,
           ),
           AppTextField(
-            label: 'Display name (optional)',
+            label: context.tr(
+              'account.panel.displayName',
+              'Display name (optional)',
+            ),
             controller: _displayName,
             enabled: !widget.controller.isBusy,
             textInputAction: TextInputAction.next,
-            hintText: 'How you appear to others',
+            hintText: context.tr(
+              'account.panel.displayNameHint',
+              'How you appear to others',
+            ),
           ),
           _PasswordField(
             controller: _password,
@@ -457,10 +490,13 @@ final class _SignupFormState extends State<_SignupForm> {
               : _requestInitialCode,
           child: Text(
             widget.controller.isBusy
-                ? 'Contacting server…'
+                ? context.tr('account.panel.contacting', 'Contacting server…')
                 : _codeRequested
-                ? 'Create account'
-                : 'Send verification code',
+                ? context.tr('account.panel.createAccount', 'Create account')
+                : context.tr(
+                    'account.panel.sendVerification',
+                    'Send verification code',
+                  ),
           ),
         ),
         if (_codeRequested)
@@ -472,8 +508,12 @@ final class _SignupFormState extends State<_SignupForm> {
                   : _resendCode,
               child: Text(
                 _secondsUntilResend > 0
-                    ? 'Send a new code in ${_secondsUntilResend}s'
-                    : 'Send a new code',
+                    ? context.tr(
+                        'account.panel.newCodeIn',
+                        'Send a new code in {seconds}s',
+                        args: <String, Object?>{'seconds': _secondsUntilResend},
+                      )
+                    : context.tr('account.panel.newCode', 'Send a new code'),
               ),
             ),
           ),
@@ -591,7 +631,7 @@ final class _ForgotPasswordFormState extends State<_ForgotPasswordForm> {
           Semantics(
             header: true,
             child: Text(
-              'Reset your password',
+              context.tr('account.panel.resetTitle', 'Reset your password'),
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
@@ -599,17 +639,28 @@ final class _ForgotPasswordFormState extends State<_ForgotPasswordForm> {
           if (!_codeSent)
             _EmailField(controller: _email, enabled: !busy)
           else ...<Widget>[
-            Text('Code sent to ${_email.text.trim()}'),
+            Text(
+              context.tr(
+                'account.panel.codeSentTo',
+                'Code sent to {email}',
+                args: <String, Object?>{'email': _email.text.trim()},
+              ),
+            ),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
                 onPressed: busy ? null : _useDifferentEmail,
-                child: const Text('Use a different email'),
+                child: Text(
+                  context.tr(
+                    'account.panel.useDifferentEmail',
+                    'Use a different email',
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 4),
             AppTextField(
-              label: 'Reset code',
+              label: context.tr('account.panel.resetCode', 'Reset code'),
               controller: _code,
               enabled: !busy,
               keyboardType: TextInputType.number,
@@ -621,21 +672,35 @@ final class _ForgotPasswordFormState extends State<_ForgotPasswordForm> {
               autocorrect: false,
               enableSuggestions: false,
               textInputAction: TextInputAction.next,
-              hintText: 'Code from your email',
+              hintText: context.tr(
+                'account.panel.codeFromEmail',
+                'Code from your email',
+              ),
               validator: (String? value) =>
                   value == null || value.trim().isEmpty
-                  ? 'Enter the code from your email.'
+                  ? context.tr(
+                      'account.panel.enterCode',
+                      'Enter the code from your email.',
+                    )
                   : null,
             ),
             _PasswordField(
               controller: _password,
               enabled: !busy,
-              label: 'New password',
+              label: context.tr('account.panel.newPassword', 'New password'),
               validator: (String? value) {
                 final String password = value ?? '';
-                if (password.length < 8) return 'Use at least 8 characters.';
+                if (password.length < 8) {
+                  return context.tr(
+                    'account.panel.passwordShort',
+                    'Use at least 8 characters.',
+                  );
+                }
                 if (utf8.encode(password).length > 72) {
-                  return 'Use at most 72 bytes.';
+                  return context.tr(
+                    'account.panel.passwordLong',
+                    'Use at most 72 bytes.',
+                  );
                 }
                 return null;
               },
@@ -647,7 +712,10 @@ final class _ForgotPasswordFormState extends State<_ForgotPasswordForm> {
           if (_codeSent) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              "No email? Check spam, or wait a few minutes and try again. If it still doesn't arrive, try again in an hour.",
+              context.tr(
+                'account.panel.noEmail',
+                "No email? Check spam, or wait a few minutes and try again. If it still doesn't arrive, try again in an hour.",
+              ),
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
@@ -656,10 +724,10 @@ final class _ForgotPasswordFormState extends State<_ForgotPasswordForm> {
             onPressed: busy ? null : (_codeSent ? _confirm : _sendCode),
             child: Text(
               busy
-                  ? 'Contacting server…'
+                  ? context.tr('account.panel.contacting', 'Contacting server…')
                   : _codeSent
-                  ? 'Reset password'
-                  : 'Send reset code',
+                  ? context.tr('account.panel.resetPassword', 'Reset password')
+                  : context.tr('account.panel.sendResetCode', 'Send reset code'),
             ),
           ),
           if (_codeSent)
@@ -669,14 +737,20 @@ final class _ForgotPasswordFormState extends State<_ForgotPasswordForm> {
                 onPressed: busy || _secondsUntilResend > 0 ? null : _resendCode,
                 child: Text(
                   _secondsUntilResend > 0
-                      ? 'Send a new code in ${_secondsUntilResend}s'
-                      : 'Send a new code',
+                      ? context.tr(
+                          'account.panel.newCodeIn',
+                          'Send a new code in {seconds}s',
+                          args: <String, Object?>{
+                            'seconds': _secondsUntilResend,
+                          },
+                        )
+                      : context.tr('account.panel.newCode', 'Send a new code'),
                 ),
               ),
             ),
           TextButton(
             onPressed: busy ? null : widget.onBack,
-            child: const Text('Back to sign in'),
+            child: Text(context.tr('account.panel.backToSignIn', 'Back to sign in')),
           ),
         ],
       ),
@@ -692,19 +766,22 @@ final class _EmailField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AppTextField(
-    label: 'Email address',
+    label: context.tr('account.panel.email', 'Email address'),
     controller: controller,
     enabled: enabled,
     keyboardType: TextInputType.emailAddress,
     autocorrect: false,
     enableSuggestions: false,
     textInputAction: TextInputAction.next,
-    hintText: 'you@example.com',
+    hintText: context.tr('account.panel.emailHint', 'you@example.com'),
     validator: (String? value) {
       final String email = value?.trim() ?? '';
       return email.contains('@') && email.contains('.')
           ? null
-          : 'Enter a valid email address.';
+          : context.tr(
+              'account.panel.emailInvalid',
+              'Enter a valid email address.',
+            );
     },
   );
 }
@@ -713,20 +790,20 @@ final class _PasswordField extends StatelessWidget {
   const _PasswordField({
     required this.controller,
     required this.enabled,
-    this.label = 'Password',
+    this.label,
     this.validator,
     this.onSubmitted,
   });
 
   final TextEditingController controller;
   final bool enabled;
-  final String label;
+  final String? label;
   final String? Function(String?)? validator;
   final VoidCallback? onSubmitted;
 
   @override
   Widget build(BuildContext context) => AppTextField(
-    label: label,
+    label: label ?? context.tr('account.panel.password', 'Password'),
     controller: controller,
     enabled: enabled,
     obscureText: true,
@@ -734,11 +811,15 @@ final class _PasswordField extends StatelessWidget {
     autocorrect: false,
     textInputAction: TextInputAction.done,
     onSubmitted: onSubmitted == null ? null : (_) => onSubmitted!(),
-    hintText: 'At least 8 characters',
+    hintText: context.tr('account.panel.passwordHint', 'At least 8 characters'),
     validator:
         validator ??
-        (String? value) =>
-            (value?.length ?? 0) < 8 ? 'Use at least 8 characters.' : null,
+        (String? value) => (value?.length ?? 0) < 8
+            ? context.tr(
+                'account.panel.passwordShort',
+                'Use at least 8 characters.',
+              )
+            : null,
   );
 }
 

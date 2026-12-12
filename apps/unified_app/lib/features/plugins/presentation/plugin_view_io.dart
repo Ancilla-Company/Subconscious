@@ -6,6 +6,7 @@ import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 /// Which of a plugin's manifest views to render.
 enum PluginViewSlot { context, main }
@@ -530,19 +531,37 @@ final class _PluginViewState extends State<PluginView> {
     if (!widget.plugin.valid) {
       return _message(
         widget.plugin.error?.trim().isNotEmpty ?? false
-            ? 'This plugin is unavailable: ${widget.plugin.error!.trim()}'
-            : 'This plugin is unavailable.',
+            ? context.tr(
+                'plugins.view.unavailableWithReason',
+                'This plugin is unavailable: {reason}',
+                args: <String, Object?>{'reason': widget.plugin.error!.trim()},
+              )
+            : context.tr(
+                'plugins.view.unavailable',
+                'This plugin is unavailable.',
+              ),
       );
     }
     final String? entry = _entryPath;
     if (entry == null || entry.isEmpty) {
-      return _message('This plugin has no ${widget.slot.name} view.');
+      return _message(
+        context.tr(
+          'plugins.view.noView',
+          'This plugin has no {slot} view.',
+          args: <String, Object?>{'slot': widget.slot.name},
+        ),
+      );
     }
     return FutureBuilder<String>(
       future: _page,
       builder: (BuildContext context, AsyncSnapshot<String> snapshot) {
         if (snapshot.hasError) {
-          return _message('The plugin could not be displayed.');
+          return _message(
+            context.tr(
+              'plugins.view.displayFailed',
+              'The plugin could not be displayed.',
+            ),
+          );
         }
         final String? html = snapshot.data;
         if (html == null) {

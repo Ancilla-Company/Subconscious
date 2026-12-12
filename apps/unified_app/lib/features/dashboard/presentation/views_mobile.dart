@@ -11,6 +11,7 @@ import '../../chat/engine_llm_provider.dart';
 import '../../account/presentation/account_panel.dart';
 import '../../chat/presentation/engine_chat_panel.dart';
 import '../../chat/presentation/threads_list.dart';
+import '../../connections/engine_logo.dart';
 import '../../context/presentation/context_panel.dart';
 import '../../hive/hive_runtime.dart';
 import '../controller/dashboard_controller.dart';
@@ -59,7 +60,7 @@ final class MobileDashboardView extends StatelessWidget {
         leading: Builder(
           builder: (BuildContext context) => Align(
             child: AppIconButton(
-              tooltip: 'Open navigation menu',
+              tooltip: context.tr('nav.openMenu', 'Open navigation menu'),
               onPressed: Scaffold.of(context).openDrawer,
               icon: FluentIcons.navigation_24_regular,
               size: AppIconButtonSize.compact,
@@ -84,11 +85,11 @@ final class MobileDashboardView extends StatelessWidget {
       ),
       // Keeps the composer clear of the iOS home indicator and landscape
       // notch; Scaffold already shrinks the inset while the keyboard is up.
-      body: SafeArea(top: false, child: _body(target)),
+      body: SafeArea(top: false, child: _body(context, target)),
     );
   }
 
-  Widget _body(double target) {
+  Widget _body(BuildContext context, double target) {
     // The chat panel is shown for both the chat and threads sections. Threads
     // is only a flyout list; when the flyout closes without a selection the
     // chat panel is still visible underneath. All other sections show the
@@ -96,7 +97,8 @@ final class MobileDashboardView extends StatelessWidget {
     if (controller.selectedSection != DashboardSection.chat &&
         controller.selectedSection != DashboardSection.threads &&
         controller.pendingToolApproval == null &&
-        controller.pendingOAuth == null) {
+        controller.pendingOAuth == null &&
+        controller.pendingCredential == null) {
       return DashboardMainPanel(
         controller: controller,
         accountController: accountController,
@@ -129,7 +131,10 @@ final class MobileDashboardView extends StatelessWidget {
                   (hasProvider
                       ? null
                       : controller.error ??
-                            'Select a workspace to start chatting.'),
+                            context.tr(
+                              'dashboard.chat.selectWorkspace',
+                              'Select a workspace to start chatting.',
+                            )),
         greetingName: accountController.greetingName,
         agents: controller.agents,
         minTouchTarget: target,
@@ -146,6 +151,7 @@ final class MobileDashboardView extends StatelessWidget {
         onMaterializeThreadDraft: controller.materializeThreadDraft,
         onUpdateThreadDraft: controller.updateThreadDraft,
         onRefreshActiveFile: controller.refreshOpenFile,
+        onShowToolChanges: controller.showToolCallChanges,
         siteAccessOrigin: controller.pendingSiteAccessOrigin,
         onAllowSiteAccess: () => unawaited(controller.allowSiteAccess()),
         onDeclineSiteAccess: controller.declineSiteAccess,
@@ -162,6 +168,19 @@ final class MobileDashboardView extends StatelessWidget {
         oauthError: controller.oauthError == null
             ? null
             : describeChatError(controller.oauthError!),
+        credential: controller.pendingCredential,
+        credentialLogo: engineLogoImage(
+          controller.repository?.rest,
+          controller.pendingCredential?.logoUrl,
+        ),
+        isSubmittingCredential: controller.isSubmittingCredential,
+        onCredentialSubmit: (String secret, String? username) => unawaited(
+          controller.submitCredential(secret, username: username),
+        ),
+        onCredentialCancel: () => unawaited(controller.cancelCredential()),
+        credentialError: controller.credentialError == null
+            ? null
+            : describeChatError(controller.credentialError!),
         onUpdateThread:
             ({
               required ThreadInfo thread,
@@ -270,7 +289,10 @@ final class _MobileFlyout extends StatelessWidget {
             logo: SvgPicture.asset(
               'windows/runner/resources/icon_title.svg',
               colorFilter: ColorFilter.mode(colors.onSurface, BlendMode.srcIn),
-              semanticsLabel: 'Subconscious logo',
+              semanticsLabel: context.tr(
+                'dashboard.caption.logo',
+                'Subconscious logo',
+              ),
             ),
           ),
           Padding(
@@ -281,28 +303,28 @@ final class _MobileFlyout extends StatelessWidget {
                   context,
                   icon: FluentIcons.apps_24_regular,
                   selectedIcon: FluentIcons.apps_24_filled,
-                  label: 'Workspaces',
+                  label: context.tr('nav.workspaces', 'Workspaces'),
                   section: DashboardSection.workspaces,
                 ),
                 _menuButton(
                   context,
                   icon: FluentIcons.chat_multiple_24_regular,
                   selectedIcon: FluentIcons.chat_multiple_24_filled,
-                  label: 'Threads',
+                  label: context.tr('nav.threads', 'Threads'),
                   section: DashboardSection.threads,
                 ),
                 _menuButton(
                   context,
                   icon: FluentIcons.bot_24_regular,
                   selectedIcon: FluentIcons.bot_24_filled,
-                  label: 'Agents',
+                  label: context.tr('nav.agents', 'Agents'),
                   section: DashboardSection.agents,
                 ),
                 _menuButton(
                   context,
                   icon: FluentIcons.document_copy_24_regular,
                   selectedIcon: FluentIcons.document_copy_24_filled,
-                  label: 'Files',
+                  label: context.tr('nav.files', 'Files'),
                   section: DashboardSection.files,
                 ),
                 // Installed plugins each get their own entry, like the rail
@@ -345,7 +367,7 @@ final class _MobileFlyout extends StatelessWidget {
                 AppIconButton(
                   icon: FluentIcons.settings_24_regular,
                   selectedIcon: FluentIcons.settings_24_filled,
-                  tooltip: 'Settings',
+                  tooltip: context.tr('nav.settings', 'Settings'),
                   selected:
                       controller.selectedSection == DashboardSection.settings &&
                       !controller.accountShortcutSelected,

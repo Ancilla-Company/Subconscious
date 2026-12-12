@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:core_business_logic/core_business_logic.dart' as core;
@@ -5,13 +6,54 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 
+import '../../editor/controller/text_file_types.dart';
+import '../../editor/presentation/recorded_changes_view.dart';
+
 /// One tool call in the chat history: what was called, whether the user
 /// approved it, how it ended, and for a sub-agent what it did. Collapsed until
 /// opened. Built from the kit's [AppActivityCard].
 final class ToolActivityTile extends StatelessWidget {
-  const ToolActivityTile({required this.call, super.key});
+  const ToolActivityTile({required this.call, this.onShowChanges, super.key});
 
   final core.ToolCallInfo call;
+
+  /// Opens the edited file in the editor and shows [core.FileChange] over it.
+  /// Returns false when the file cannot be opened there (deleted, outside the
+  /// workspace); the tile then shows the change in a dialog. Null always
+  /// uses the dialog.
+  final Future<bool> Function(core.FileChange change)? onShowChanges;
+
+  /// Whether the card offers "Show changes": a file edit of a text file.
+  /// Images, CAD models, documents, archives and other binary files are left
+  /// out ([isTextFilePath]).
+  static bool offersChanges(core.ToolCallInfo call) {
+    if (!call.isFileEdit) return false;
+    final String? path = call.editedPath;
+    return path != null && isTextFilePath(path);
+  }
+
+  Future<void> _showChanges(BuildContext context, core.FileChange change) async {
+    final bool shown = await onShowChanges?.call(change) ?? false;
+    if (!shown && context.mounted) {
+      await RecordedChangesView.showInDialog(context, change);
+    }
+  }
+
+  Widget _changesButton(BuildContext context) {
+    final core.FileChange? change = call.changes;
+    return AppIconButton(
+      key: const ValueKey<String>('tool-show-changes'),
+      icon: Icons.difference_outlined,
+      size: AppIconButtonSize.small,
+      iconSize: 16,
+      tooltip: change == null
+          ? context.tr('chat.tool.changesNotRecorded', 'Changes were not recorded')
+          : context.tr('chat.tool.showChanges', 'Show changes'),
+      onPressed: change == null
+          ? null
+          : () => unawaited(_showChanges(context, change)),
+    );
+  }
 
   static AppActivityState stateOf(core.ToolCallInfo call) {
     if (call.isWaitingForApproval) return AppActivityState.waiting;
@@ -23,14 +65,24 @@ final class ToolActivityTile extends StatelessWidget {
     };
   }
 
-  static String stateLabelOf(core.ToolCallInfo call) {
-    if (call.isWaitingForApproval) return 'Waiting for your approval';
-    if (call.approval == 'denied') return 'Denied';
+  static String stateLabelOf(BuildContext context, core.ToolCallInfo call) {
+    if (call.isWaitingForApproval) {
+      return context.tr(
+        'chat.tool.waitingApproval',
+        'Waiting for your approval',
+      );
+    }
+    if (call.approval == 'denied') {
+      return context.tr('chat.tool.denied', 'Denied');
+    }
     return switch (call.status) {
-      'completed' => 'Completed',
-      'failed' => 'Failed',
-      'interrupted' => 'Stopped before it finished',
-      _ => 'Running',
+      'completed' => context.tr('chat.tool.completed', 'Completed'),
+      'failed' => context.tr('chat.tool.failed', 'Failed'),
+      'interrupted' => context.tr(
+        'chat.tool.interrupted',
+        'Stopped before it finished',
+      ),
+      _ => context.tr('chat.tool.running', 'Running'),
     };
   }
 
@@ -59,19 +111,31 @@ final class ToolActivityTile extends StatelessWidget {
   bool get _isSubAgent =>
       call.steps.isNotEmpty || call.toolName.startsWith('ask_');
 
-  Widget? _details() {
+  Widget? _details(BuildContext context) {
     final List<Widget> sections = <Widget>[
       if (call.arguments != null &&
           !(call.arguments is Map && (call.arguments! as Map).isEmpty))
-        AppActivitySection(label: 'Input', text: pretty(call.arguments)),
+        AppActivitySection(
+          label: context.tr('chat.tool.input', 'Input'),
+          text: pretty(call.arguments),
+        ),
       if (call.steps.isNotEmpty) _StepList(steps: call.steps),
       if (call.output != null)
         AppActivitySection(
-          label: _isSubAgent ? 'Result returned to the assistant' : 'Output',
+          label: _isSubAgent
+              ? context.tr(
+                  'chat.tool.resultReturned',
+                  'Result returned to the assistant',
+                )
+              : context.tr('chat.tool.output', 'Output'),
           text: pretty(call.output),
         ),
       if (call.error != null)
-        AppActivitySection(label: 'Error', text: call.error!, isError: true),
+        AppActivitySection(
+          label: context.tr('chat.tool.error', 'Error'),
+          text: call.error!,
+          isError: true,
+        ),
     ];
     if (sections.isEmpty) return null;
     return Column(
@@ -86,22 +150,37 @@ final class ToolActivityTile extends StatelessWidget {
     return AppActivityCard(
       title: titleOf(call),
       state: stateOf(call),
-      stateLabel: stateLabelOf(call),
-      subtitle: call.approval == 'denied' ? 'You denied this call' : null,
+      stateLabel: stateLabelOf(context, call),
+      subtitle: call.approval == 'denied'
+          ? context.tr('chat.tool.youDenied', 'You denied this call')
+          : null,
       badges: <Widget>[
         if (_isSubAgent)
-          const AppBadge('Sub-agent', icon: FluentIcons.bot_16_regular),
+          AppBadge(
+            context.tr('chat.tool.subAgent', 'Sub-agent'),
+            icon: FluentIcons.bot_16_regular,
+          ),
         if (call.approval == 'approved')
-          const AppBadge('Approved', tone: AppBadgeTone.accent),
+          AppBadge(
+            context.tr('chat.tool.approved', 'Approved'),
+            tone: AppBadgeTone.accent,
+          ),
         if (call.approval == 'denied')
-          const AppBadge('Denied', tone: AppBadgeTone.error),
+          AppBadge(
+            context.tr('chat.tool.denied', 'Denied'),
+            tone: AppBadgeTone.error,
+          ),
         if (call.isWaitingForApproval)
-          const AppBadge('Needs approval', tone: AppBadgeTone.accent),
+          AppBadge(
+            context.tr('chat.tool.needsApproval', 'Needs approval'),
+            tone: AppBadgeTone.accent,
+          ),
       ],
       meta: duration == null ? null : durationOf(duration),
       // A call that is still running stays open if it has steps to watch.
       initiallyExpanded: false,
-      child: _details(),
+      actions: <Widget>[if (offersChanges(call)) _changesButton(context)],
+      child: _details(context),
     );
   }
 }
@@ -122,7 +201,7 @@ final class _StepList extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Text(
-            'Sub-agent activity',
+            context.tr('chat.tool.subAgentActivity', 'Sub-agent activity'),
             style: textTheme.labelSmall?.copyWith(
               color: colors.onSurfaceVariant,
               fontWeight: FontWeight.w600,
@@ -131,7 +210,7 @@ final class _StepList extends StatelessWidget {
           for (final core.ToolStep step in steps)
             if (step.isMessage)
               AppActivitySection(
-                label: 'Agent wrote',
+                label: context.tr('chat.tool.agentWrote', 'Agent wrote'),
                 text: step.text ?? '',
                 maxHeight: 200,
               )
@@ -154,7 +233,8 @@ final class _StepList extends StatelessWidget {
                     AppSpacing.controlGap,
                     Expanded(
                       child: Text(
-                        step.title ?? 'tool call',
+                        step.title ?? context.tr('chat.tool.toolCall', 'tool call'),
+
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall,

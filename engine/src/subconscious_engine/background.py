@@ -29,6 +29,13 @@ class BackgroundStatusIndicator(Protocol):
 
     def notify(self, message: str, *, title: str | None = None) -> None: ...
 
+    def set_control_stop(self, stop: Callable[[], None] | None) -> None: ...
+
+    def set_meeting_action(self, label: str | None, action: Callable[[], None] | None,
+                           enabled: bool = True) -> None: ...
+
+    def set_meeting_controls(self, show: Callable[[], None] | None) -> None: ...
+
     def stop(self) -> None: ...
 
 
@@ -110,6 +117,49 @@ class SystemTrayStatusIndicator:
         self._clients: tuple[ClientInfo, ...] = ()
         self._lock = RLock()
         self._icon = None
+        self._stop_control: Callable[[], None] | None = None
+        self._meeting_label: str | None = None
+        self._meeting_action: Callable[[], None] | None = None
+        self._meeting_enabled = False
+        self._meeting_controls: Callable[[], None] | None = None
+
+    def set_meeting_controls(self, show: Callable[[], None] | None) -> None:
+        """"Show meeting note taker controls": shown only while notes are being taken."""
+        with self._lock:
+            self._meeting_controls = show
+            icon = self._icon
+        if icon is not None:
+            try:
+                icon.update_menu()
+            except Exception as error:
+                warnings.warn(f"The tray menu could not be updated: {error}", RuntimeWarning)
+
+    def set_meeting_action(self, label: str | None, action: Callable[[], None] | None,
+                           enabled: bool = True) -> None:
+        """The meeting note taker's tray item: its text, what it does, and whether it can be clicked.
+
+        A greyed out item (``enabled`` false) says in its text why it cannot be used.
+        """
+        with self._lock:
+            self._meeting_label, self._meeting_action = label, action
+            self._meeting_enabled = enabled and action is not None
+            icon = self._icon
+        if icon is not None:
+            try:
+                icon.update_menu()
+            except Exception as error:
+                warnings.warn(f"The tray menu could not be updated: {error}", RuntimeWarning)
+
+    def set_control_stop(self, stop: Callable[[], None] | None) -> None:
+        """Show (or hide) "Stop AI control" in the tray menu while something drives this computer."""
+        with self._lock:
+            self._stop_control = stop
+            icon = self._icon
+        if icon is not None:
+            try:
+                icon.update_menu()
+            except Exception as error:
+                warnings.warn(f"The tray menu could not be updated: {error}", RuntimeWarning)
 
     def start(self, on_quit: Callable[[], None], token: str) -> None:
         try:
@@ -222,6 +272,23 @@ class SystemTrayStatusIndicator:
                         "Copy Join Command",
                         lambda: self._copy_text(join_command),
                     ),
+                ),
+                pystray.MenuItem(
+                    "Stop AI control of this computer",
+                    tray_action("Stop AI control", lambda: self._stop_control and self._stop_control()),
+                    visible=lambda _item: self._stop_control is not None,
+                ),
+                pystray.MenuItem(
+                    lambda _item: self._meeting_label or "Meeting note taker",
+                    tray_action("Meeting note taker", lambda: self._meeting_action and self._meeting_action()),
+                    enabled=lambda _item: self._meeting_enabled,
+                    visible=lambda _item: self._meeting_label is not None,
+                ),
+                pystray.MenuItem(
+                    "Show meeting note taker controls",
+                    tray_action("Show meeting note taker controls",
+                                lambda: self._meeting_controls and self._meeting_controls()),
+                    visible=lambda _item: self._meeting_controls is not None,
                 ),
                 pystray.MenuItem("Connected Clients", clients_menu),
                 pystray.Menu.SEPARATOR,

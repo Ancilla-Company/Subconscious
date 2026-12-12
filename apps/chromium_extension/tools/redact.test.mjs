@@ -134,5 +134,5 @@ test('browser tool definitions satisfy engine validation', () => {
     assert.ok(JSON.stringify(t.input_schema).length < 32768);
     assert.ok(ops.has(t.operation));
   }
-  assert.equal(BROWSER_TOOLS.length, 16);
+  assert.equal(BROWSER_TOOLS.length, 17);
 });

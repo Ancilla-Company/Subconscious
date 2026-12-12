@@ -10,6 +10,7 @@ from subconscious_engine.capabilities import CapabilityResolver, ModelCapabiliti
 from subconscious_engine.configuration import ModelConfigurationStoreError
 from subconscious_engine.configuration.models import ModelConfig
 
+from .local_speech import LOCAL_MODEL_ID, LocalSpeech, LocalSpeechError
 from .services import MAX_AUDIO_BYTES, AudioServiceError, AudioServices
 import logging
 _LOG = logging.getLogger(__name__)
@@ -32,6 +33,14 @@ async def _model_for(request: Request, model_id: object, flag: str) -> ModelConf
     """Resolve a configured model and require that it supports ``flag``."""
     if not isinstance(model_id, str) or not model_id:
         return _error("modelId is required.", 400)
+    if model_id == LOCAL_MODEL_ID:
+        local = getattr(request.app.state, "local_speech", None)
+        config = local.virtual_config() if local is not None else None
+        if config is None or flag != "speech_to_text":
+            return _error(
+                "No local speech model is ready. Choose and download one in Settings, Audio.", 409
+            )
+        return config
     try:
         config = await request.app.state.model_configuration_store.resolve(model_id)
     except ModelConfigurationStoreError as error:
@@ -91,8 +100,74 @@ async def speak(request: Request) -> Response:
     return Response(result.audio, media_type=result.media_type)
 
 
+def _local(request: Request) -> LocalSpeech | None:
+    return getattr(request.app.state, "local_speech", None)
+
+
+async def local_speech_state(request: Request) -> Response:
+    """``GET /api/v1/audio/local``: the models, which one is chosen, and download progress."""
+    local = _local(request)
+    if local is None:
+        return JSONResponse({"available": False, "selectedId": None, "models": []})
+    return JSONResponse(local.snapshot())
+
+
+async def select_local_speech(request: Request) -> Response:
+    """``PUT /api/v1/audio/local`` with ``{selectedId}``. Choosing a model does not download it."""
+    local = _local(request)
+    if local is None:
+        return _error("Local speech-to-text is not available.", 501)
+    try:
+        body = await request.json()
+    except ValueError:
+        _LOG.warning("audio.routes.select_local_speech: handled ValueError; continuing with fallback", exc_info=True)
+        return _error("Invalid request body.", 400)
+    selected = body.get("selectedId") if isinstance(body, dict) else None
+    if selected is not None and not isinstance(selected, str):
+        return _error("selectedId must be a model id or null.", 400)
+    try:
+        local.select(selected)
+    except LocalSpeechError as error:
+        _LOG.warning("audio.routes.select_local_speech: handled LocalSpeechError; continuing with fallback", exc_info=True)
+        return _error(str(error), error.status_code)
+    return JSONResponse(local.snapshot())
+
+
+async def download_local_speech(request: Request) -> Response:
+    """``POST /api/v1/audio/local/{id}/download``: start the download, or do nothing if it is here.
+
+    Returns at once; the download runs in the engine and its progress is in the state.
+    """
+    local = _local(request)
+    if local is None:
+        return _error("Local speech-to-text is not available.", 501)
+    try:
+        local.download(request.path_params["id"])
+    except LocalSpeechError as error:
+        _LOG.warning("audio.routes.download_local_speech: handled LocalSpeechError; continuing with fallback", exc_info=True)
+        return _error(str(error), error.status_code)
+    return JSONResponse(local.snapshot())
+
+
+async def delete_local_speech(request: Request) -> Response:
+    """``DELETE /api/v1/audio/local/{id}``: cancel a download or delete the files."""
+    local = _local(request)
+    if local is None:
+        return _error("Local speech-to-text is not available.", 501)
+    try:
+        await local.remove(request.path_params["id"])
+    except LocalSpeechError as error:
+        _LOG.warning("audio.routes.delete_local_speech: handled LocalSpeechError; continuing with fallback", exc_info=True)
+        return _error(str(error), error.status_code)
+    return JSONResponse(local.snapshot())
+
+
 def audio_routes() -> list[Route]:
     return [
         Route("/api/v1/audio/transcriptions", transcribe, methods=["POST"]),
         Route("/api/v1/audio/speech", speak, methods=["POST"]),
+        Route("/api/v1/audio/local", local_speech_state, methods=["GET"]),
+        Route("/api/v1/audio/local", select_local_speech, methods=["PUT"]),
+        Route("/api/v1/audio/local/{id}/download", download_local_speech, methods=["POST"]),
+        Route("/api/v1/audio/local/{id}", delete_local_speech, methods=["DELETE"]),
     ]

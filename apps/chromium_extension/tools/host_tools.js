@@ -6,20 +6,11 @@ import { callBrowserTool } from './browser.js';
 import { createWebMcpWatcher } from './webmcp.js';
 import { bound, sanitizeResult, scrubText } from './redact.js';
 import { withTimeout, requestSiteAccess } from './common.js';
+import { BROWSER_IDS, toWire } from './wire.js';
 
 const REQUEST_TIMEOUT_MS = 50000; // engine waits 60 s
-const BROWSER_IDS = new Set(BROWSER_TOOLS.map((t) => t.id));
 const STORAGE_KEY = 'connection';
-
-function toWire(t) {
-  return {
-    id: t.id,
-    description: t.description,
-    input_schema: t.input_schema,
-    operation: t.operation,
-    read_only: t.operation === 'read',
-  };
-}
+const BRIDGE_STATUS_KEY = 'bridge';
 
 function parseOrigins(json) {
   try {
@@ -39,8 +30,42 @@ export function createHost() {
   let webmcpTools = [];
   const listeners = new Set();
 
+  // The background bridge (bridge.js) owns the `browser` group while it is connected, so the engine
+  // sees one set of browser tools that keep working with this panel closed. The panel only offers
+  // the group itself when the bridge is down, and always owns the page (WebMCP) tools.
+  let bridgeConnected = false;
+  const notify = () => {
+    const json = groups();
+    for (const cb of [...listeners]) {
+      try {
+        cb(json);
+      } catch {
+        /* listener errors must not break the host */
+      }
+    }
+  };
+  const setBridge = (connected) => {
+    if (bridgeConnected === connected) return;
+    bridgeConnected = connected;
+    notify();
+  };
+  try {
+    chrome.storage.session
+      .get(BRIDGE_STATUS_KEY)
+      .then((r) => setBridge(!!(r[BRIDGE_STATUS_KEY] && r[BRIDGE_STATUS_KEY].connected)))
+      .catch(() => {});
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'session' && changes[BRIDGE_STATUS_KEY]) {
+        setBridge(!!(changes[BRIDGE_STATUS_KEY].newValue && changes[BRIDGE_STATUS_KEY].newValue.connected));
+      }
+    });
+  } catch {
+    /* storage.session unavailable: the panel keeps offering the browser group */
+  }
+
   const groups = () => {
-    const out = [{ group: 'browser', title: 'Browser', tools: BROWSER_TOOLS.map(toWire) }];
+    const out = [];
+    if (!bridgeConnected) out.push({ group: 'browser', title: 'Browser', tools: BROWSER_TOOLS.map(toWire) });
     if (webmcpTools.length) out.push({ group: 'webmcp', title: 'Page tools (WebMCP)', tools: webmcpTools });
     return JSON.stringify(out);
   };
@@ -48,14 +73,7 @@ export function createHost() {
   const webmcp = createWebMcpWatcher({
     onChange: (tools) => {
       webmcpTools = tools;
-      const json = groups();
-      for (const cb of [...listeners]) {
-        try {
-          cb(json);
-        } catch {
-          /* listener errors must not break the host */
-        }
-      }
+      notify();
     },
   });
 

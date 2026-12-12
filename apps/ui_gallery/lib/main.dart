@@ -475,8 +475,24 @@ final class _GalleryPageState extends State<_GalleryPage> {
         ),
       ),
       const _Sample(
-        'AppSectionHeading',
+        'AppSectionHeading (level 2, the default)',
         AppSectionHeading(title: 'Section heading'),
+      ),
+      const _Sample(
+        'Heading hierarchy: one level 1 per panel (AppPanelHeader), '
+        'sections level 2, subsections level 3, minor groups level 4',
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            AppHeading('Panel title (level 1)', level: 1),
+            SizedBox(height: 12),
+            AppSectionHeading(title: 'Section (level 2)'),
+            SizedBox(height: 8),
+            AppSectionHeading(title: 'Subsection (level 3)', level: 3),
+            SizedBox(height: 8),
+            AppSectionHeading(title: 'Minor group (level 4)', level: 4),
+          ],
+        ),
       ),
       const _Sample(
         'AppFormError',

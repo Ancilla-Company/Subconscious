@@ -36,18 +36,19 @@ class AttachmentPlan:
 async def transcription_model(app: Any) -> Any | None:
     """The first configured model that can turn speech into text, or None."""
     store = getattr(app.state, "model_configuration_store", None)
-    if store is None:
-        return None
-    try:
-        listed = await store.list()
-    except Exception:
-        _LOG.warning("media.adapt.transcription_model: could not list models", exc_info=True)
-        return None
-    for item in listed:
-        config = await store.resolve(item.id)
-        if config is not None and (await capabilities_for(app, config)).supports("speech_to_text"):
-            return config
-    return None
+    if store is not None:
+        try:
+            listed = await store.list()
+        except Exception:
+            _LOG.warning("media.adapt.transcription_model: could not list models", exc_info=True)
+            listed = []
+        for item in listed:
+            config = await store.resolve(item.id)
+            if config is not None and (await capabilities_for(app, config)).supports("speech_to_text"):
+                return config
+    # Nothing configured by the user: fall back to the on-device model, if one is ready.
+    local = getattr(app.state, "local_speech", None)
+    return local.virtual_config() if local is not None else None
 
 
 def _quoted(name: str) -> str:
@@ -84,7 +85,8 @@ async def plan_attachments(
                     "model is configured, so its contents are unavailable.")
                 continue
             try:
-                text = await AudioServices().transcribe(
+                audio_services = getattr(app.state, "audio_services", None) or AudioServices()
+                text = await audio_services.transcribe(
                     stt, item.content, item.media_type, filename=item.name)
             except AudioServiceError as error:
                 _LOG.warning("media.adapt.plan_attachments: transcription failed: %s", error)

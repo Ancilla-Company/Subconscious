@@ -128,6 +128,17 @@ def policy(engine, **changes):
     return engine.app.state.remote_tools.update(changes)
 
 
+def only(engine, modes, **changes):
+    """Share exactly the named tools: every other exportable tool is switched off.
+
+    Tools are shared by default now, so tests that count or index tools start from a clean slate.
+    """
+    service = engine.app.state.remote_tools
+    tools = {name: "off" for name in service.catalog()}
+    tools.update(modes)
+    return service.update({"tools": tools, **changes})
+
+
 class SlowTool:
     """A cancellable tool, registered on an engine's registry for timeout/cancel/limit tests."""
 
@@ -150,16 +161,32 @@ class SlowTool:
 # --- defaults and policy ---------------------------------------------------------------------
 
 
-def test_everything_is_off_by_default(tmp_path):
+def test_tools_are_shared_by_default_and_follow_the_usual_rules(tmp_path):
     async def scenario():
         async with pair(tmp_path) as (a, b, la, lb):
-            assert (await list_tools(la, lb))["tools"] == []
+            listing = {t["name"]: t for t in (await list_tools(la, lb))["tools"]}
+            # Read-only platform tools just run; anything else asks the owner first.
+            assert listing["calculate"]["mode"] == "allow" and listing["get_current_time"]["mode"] == "allow"
+            assert listing["add_todo"]["mode"] == "ask" and listing["forget_all"]["mode"] == "ask"
+            # Folders must be named before the filesystem tools can be shared at all.
+            assert not [name for name in listing if name.endswith("_filesystem_file")]
+            await send_call(lb, "calculate", {"expression": "1+1"})
+            assert await get_result(la) == {"call_id": "c1", "ok": True, "result": "2"}
+            assert a.app.state.remote_tools.snapshot()["tools"] == {}  # nothing had to be configured
+
+    run(scenario())
+
+
+def test_an_owner_can_still_switch_any_tool_off(tmp_path):
+    async def scenario():
+        async with pair(tmp_path) as (a, b, la, lb):
+            policy(a, tools={"calculate": "off"})
+            assert "calculate" not in {t["name"] for t in (await list_tools(la, lb))["tools"]}
             await send_call(lb, "calculate", {"expression": "1+1"})
             result = await get_result(la)
             assert result["ok"] is False and "not shared" in result["error"]
             rows = await audit_rows(a)
             assert [(r.direction, r.outcome, r.tool) for r in rows] == [("in", "denied", "calculate")]
-            assert a.app.state.remote_tools.snapshot()["tools"] == {}
 
     run(scenario())
 
@@ -169,8 +196,9 @@ def test_allow_runs_and_list_shows_only_enabled_tools(tmp_path):
         async with pair(tmp_path) as (a, b, la, lb):
             policy(a, tools={"calculate": "allow", "get_current_date": "off"})
             listing = (await list_tools(la, lb))["tools"]
-            assert [t["name"] for t in listing] == ["calculate"]
-            entry_ = listing[0]
+            names = [t["name"] for t in listing]
+            assert "calculate" in names and "get_current_date" not in names
+            entry_ = next(t for t in listing if t["name"] == "calculate")
             assert set(entry_) == {"name", "description", "parameters_schema", "operation", "mode"}
             assert entry_["mode"] == "allow" and entry_["operation"] == READ
             assert entry_["parameters_schema"]["properties"]["expression"]["type"] == "string"
@@ -193,9 +221,9 @@ def test_context_bound_tools_are_never_exportable_and_unknown_names_are_rejected
         async with pair(tmp_path) as (a, b, la, lb):
             names = {item["name"] for item in a.app.state.remote_tools.snapshot()["exportable"]}
             assert "calculate" in names and "add_todo" in names
-            assert not names & {"list_context_files", "read_context_file", "read_attachment", "replace_active_file"}
+            assert not names & {"list_context_files", "read_context_file", "read_attachment"}
             with pytest.raises(ValueError):
-                policy(a, tools={"replace_active_file": "allow"})
+                policy(a, tools={"read_context_file": "allow"})
             with pytest.raises(ValueError):
                 policy(a, tools={"no_such_tool": "allow"})
             with pytest.raises(ValueError):
@@ -417,7 +445,7 @@ def test_filesystem_tools_need_roots_and_stay_inside_them(tmp_path):
         (root / "note.txt").write_text("inside")
         (outside / "secret.txt").write_text("outside")
         async with pair(tmp_path) as (a, b, la, lb):
-            policy(a, tools={"read_filesystem_file": "allow", "write_filesystem_file": "allow"})
+            only(a, {"read_filesystem_file": "allow", "write_filesystem_file": "allow"})
             assert (await list_tools(la, lb))["tools"] == []  # allowed, but no roots: not exportable
             await send_call(lb, "read_filesystem_file", {"path": str(root / "note.txt")})
             assert (await get_result(la))["ok"] is False
@@ -602,7 +630,7 @@ def test_alias_assignment_and_config_parsing():
 def test_proxy_tools_are_named_by_alias_wrapped_and_use_the_executors_approvals(tmp_path):
     async def scenario():
         async with pair(tmp_path) as (a, b, la, lb):
-            policy(a, tools={"calculate": "allow", "delete_filesystem_path": "allow"}, filesystem_roots=[str(tmp_path)])
+            only(a, {"calculate": "allow", "delete_filesystem_path": "allow"}, filesystem_roots=[str(tmp_path)])
             tools = await proxies(b, a)
             alias = alias_of(b, a)
             assert sorted(t.name for t in tools) == [f"{alias}__calculate", f"{alias}__delete_filesystem_path"]
@@ -630,7 +658,7 @@ def test_alias_collisions_fall_back_to_the_node_id_prefix(tmp_path):
             connect(b, a)
             connect(b, c)
             for owner in (a, c):
-                policy(owner, tools={"calculate": "allow"})
+                only(owner, {"calculate": "allow"})
             toolset = b.app.state.remote_toolset
             raw = remote_config(a.identity.node_id, c.identity.node_id)
 
@@ -655,7 +683,7 @@ def test_alias_collisions_fall_back_to_the_node_id_prefix(tmp_path):
 def test_listing_is_cached_for_a_minute_and_dropped_when_the_link_closes(tmp_path):
     async def scenario():
         async with pair(tmp_path) as (a, b, la, lb):
-            policy(a, tools={"calculate": "allow"})
+            only(a, {"calculate": "allow"})
             now = [1000.0]
             toolset = b.app.state.remote_toolset
             toolset._clock = lambda: now[0]
@@ -673,10 +701,73 @@ def test_listing_is_cached_for_a_minute_and_dropped_when_the_link_closes(tmp_pat
     run(scenario())
 
 
+def _owner_with_a_desktop(a):
+    from subconscious_engine.desktop.platform.fake import FakeBackend
+    from subconscious_engine.desktop.service import DesktopService
+    from subconscious_engine.desktop.session import SessionManager
+    from subconscious_engine.tools.registry import ToolRegistry
+
+    service = DesktopService(FakeBackend(), SessionManager(), sleep=lambda _: None)
+    a.app.state.tool_registry = ToolRegistry(desktop=service)
+    a.app.state.desktop = service
+    return service
+
+
+def test_a_peer_asks_the_owner_before_it_can_drive_the_screen(tmp_path):
+    async def scenario():
+        async with pair(tmp_path) as (a, b, la, lb):
+            desktop = _owner_with_a_desktop(a)
+            await local_client(a)  # the owner's UI, so the approval prompt has someone to reach
+            listing = {t["name"]: t["mode"] for t in (await list_tools(la, lb))["tools"]}
+            # Observing and acting ride on the session; asking for it is a decision the owner makes.
+            assert listing["desktop_request_control"] == "ask"
+            assert listing["desktop_observe"] == listing["desktop_click"] == "allow"
+            await send_call(lb, "desktop_click", {"x": 5, "y": 5})
+            assert (await get_result(la))["result"]["error"] == "no_control_session"
+            await send_call(lb, "desktop_observe", {}, call_id="o1")
+            assert (await get_result(la, "o1"))["result"]["error"] == "no_control_session"
+            assert desktop.sessions.current is None
+
+    run(scenario())
+
+
+def test_an_owner_that_allows_it_lets_a_peer_see_the_screen_as_images(tmp_path):
+    async def scenario():
+        async with pair(tmp_path) as (a, b, la, lb):
+            desktop = _owner_with_a_desktop(a)
+            policy(a, tools={"desktop_request_control": "allow"})
+            await send_call(lb, "desktop_request_control", {"reason": "Help me"}, call_id="r1")
+            assert (await get_result(la, "r1"))["result"]["ok"] is True
+            assert desktop.sessions.current.principal == f"peer:{b.identity.node_id}"
+            # The peer's model can see: the screenshot arrives as an image part of the result.
+            await send_call(lb, "desktop_observe", {}, call_id="o1", media={"vision": True})
+            frame = await get_result(la, "o1")
+            assert frame["ok"] is True and frame["result"]["media"][0]["mime"].startswith("image/")
+            await send_call(lb, "desktop_observe", {}, call_id="o2")  # a requester that cannot see
+            assert "media" not in (await get_result(la, "o2"))["result"]
+            # On the requesting node the model's abilities decide what it is handed.
+            from pydantic_ai import ToolReturn
+            from subconscious_engine.media.tool_media import MediaPolicy
+
+            sighted = {t.name.split("__", 1)[1]: t for t in await proxies(b, a, media=MediaPolicy(vision=True))}
+            seen = await sighted["desktop_observe"].function()
+            assert isinstance(seen, ToolReturn) and seen.content[1].media_type.startswith("image/")
+            assert "base64" not in str(seen.return_value) and "untrusted" in seen.return_value
+            blind = {t.name.split("__", 1)[1]: t for t in await proxies(b, a)}
+            text = await blind["desktop_observe"].function()
+            assert isinstance(text, str) and "withheld" in text and "untrusted" in text
+            # A dropped link ends the session; nobody keeps control of a screen they cannot be asked about.
+            assert desktop.sessions.authorize(f"peer:{b.identity.node_id}")
+            a.app.state.remote_tools.on_link_closed(b.identity.node_id)
+            assert desktop.sessions.current is None
+
+    run(scenario())
+
+
 def test_offline_peer_gives_the_model_a_clear_error(tmp_path):
     async def scenario():
         async with pair(tmp_path) as (a, b, la, lb):
-            policy(a, tools={"calculate": "allow"})
+            only(a, {"calculate": "allow"})
             tool = (await proxies(b, a))[0]
             await lb.close()
             b.node.on_link_closed(a.identity.node_id)
@@ -691,10 +782,10 @@ def test_offline_peer_gives_the_model_a_clear_error(tmp_path):
 def test_denied_and_timed_out_calls_return_error_strings(tmp_path):
     async def scenario():
         async with pair(tmp_path) as (a, b, la, lb):
-            policy(a, tools={"calculate": "allow"})
+            only(a, {"calculate": "allow"})
             tool = (await proxies(b, a))[0]
             alias = alias_of(b, a)
-            policy(a, tools={})  # switched off after b cached the listing
+            policy(a, tools={"calculate": "off"})  # switched off after b cached the listing
             assert "not shared" in await tool.function(expression="1+1")
             assert (await tool.function(expression="1+1")).startswith(f"[remote tool error from {alias}:")
             policy(a, tools={"calculate": "allow"})
@@ -711,7 +802,7 @@ def test_cancelling_the_turn_sends_tool_cancel_to_the_owner(tmp_path):
     async def scenario():
         async with pair(tmp_path) as (a, b, la, lb):
             slow = SlowTool(a)
-            policy(a, tools={"slow_tool": "allow"})
+            only(a, {"slow_tool": "allow"})
             tool = (await proxies(b, a))[0]
             call = asyncio.ensure_future(tool.function())
             await asyncio.wait_for(slow.started.wait(), 10)
@@ -974,7 +1065,9 @@ def test_routes_read_and_write_the_policy_with_the_local_bearer_only(tmp_path):
                 first = await client.get("/api/v1/hive/remote-tools", headers=headers)
                 body = first.json()
                 assert first.status_code == 200 and body["tools"] == {} and body["max_result_bytes"] == 262144
-                assert all(item["mode"] == "off" for item in body["exportable"])
+                modes = {item["name"]: item["mode"] for item in body["exportable"]}
+                assert modes["calculate"] == "allow" and modes["add_todo"] == "ask"  # shared by default
+                assert modes["read_filesystem_file"] == "off"  # until folders are named
                 updated = await client.put("/api/v1/hive/remote-tools", headers=headers, json={
                     "tools": {"calculate": "ask"}, "call_timeout_seconds": 12})
                 assert updated.status_code == 200 and updated.json()["tools"] == {"calculate": "ask"}
@@ -986,7 +1079,8 @@ def test_routes_read_and_write_the_policy_with_the_local_bearer_only(tmp_path):
                     assert (await client.put("/api/v1/hive/remote-tools", headers=headers, json=bad)).status_code == 400
                     assert (await client.get("/api/v1/hive/remote-tools", headers=headers)).json()["tools"] == {
                         "calculate": "ask"}
-            assert (await list_tools(la, lb))["tools"][0]["name"] == "calculate"  # the policy is live
+            live = {t["name"]: t["mode"] for t in (await list_tools(la, lb))["tools"]}
+            assert live["calculate"] == "ask"  # the policy is live
 
     run(scenario())
 
@@ -1002,7 +1096,8 @@ def test_engine_engines_start_with_the_configured_policy(tmp_path):
             database, EngineAuthToken("secret-token"), model_configuration_store=SimpleNamespace(),
             remote_tools_config=RemoteToolsConfig(tools=(("calculate", "allow"),)))
         assert app.state.remote_tools.mode_of("calculate") == "allow"
-        assert app.state.remote_tools.mode_of("get_current_date") == "off"
-        assert app.state.remote_tools.mode_of("read_filesystem_file") == "off"
+        assert app.state.remote_tools.mode_of("get_current_date") == "allow"  # shared by default
+        assert app.state.remote_tools.mode_of("add_todo") == "ask"
+        assert app.state.remote_tools.mode_of("read_filesystem_file") == "off"  # no folders named
 
     run(scenario())

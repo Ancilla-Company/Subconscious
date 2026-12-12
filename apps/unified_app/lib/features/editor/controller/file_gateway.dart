@@ -54,9 +54,11 @@ final class PreviewSnapshot {
 
 /// The engine could not be reached, so nothing was read or written.
 final class FileUnavailableException implements Exception {
-  const FileUnavailableException([
-    this.message = 'The Subconscious engine is not connected.',
-  ]);
+  const FileUnavailableException([this.message = defaultMessage]);
+
+  /// The text used when no other reason is given. Screens translate it.
+  static const String defaultMessage =
+      'The Subconscious engine is not connected.';
 
   final String message;
 

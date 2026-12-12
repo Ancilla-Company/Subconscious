@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Subconscious AI device-control service.
+
+  isAccessibilityTool is false on purpose: this service is an AI agent acting for the user,
+  not an assistive technology. The system therefore keeps content that apps mark as
+  "accessibility data sensitive" away from it (API 34+), and we additionally hide password
+  fields and such nodes in our own output.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/automation_service_description"
+    android:summary="@string/automation_service_summary"
+    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true"
+    android:isAccessibilityTool="false"
+    android:notificationTimeout="50" />

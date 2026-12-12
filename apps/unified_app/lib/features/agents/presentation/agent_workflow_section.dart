@@ -75,7 +75,12 @@ final class _AgentWorkflowSectionState extends State<AgentWorkflowSection> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _error = StateError('The Subconscious engine is not connected.');
+          _error = StateError(
+            context.tr(
+              'agents.workflow.engineNotConnected',
+              'The Subconscious engine is not connected.',
+            ),
+          );
         });
       }
       return;
@@ -151,11 +156,17 @@ final class _AgentWorkflowSectionState extends State<AgentWorkflowSection> {
     if (_isBusy) return;
     final bool confirmed = await showAppConfirmDialog(
       context: context,
-      title: 'Use the default workflow?',
-      message:
-          'This removes the workflow of “${widget.agent.name}”. '
-          'It will use the default workflow again.',
-      confirmLabel: 'Use default',
+      title: context.tr(
+        'agents.workflow.useDefaultTitle',
+        'Use the default workflow?',
+      ),
+      message: context.tr(
+        'agents.workflow.useDefaultMessage',
+        'This removes the workflow of “{name}”. '
+            'It will use the default workflow again.',
+        args: <String, Object?>{'name': widget.agent.name},
+      ),
+      confirmLabel: context.tr('agents.workflow.useDefault', 'Use default'),
       destructive: true,
     );
     if (!confirmed || !mounted) return;
@@ -185,12 +196,32 @@ final class _AgentWorkflowSectionState extends State<AgentWorkflowSection> {
             runSpacing: 6,
             children: <Widget>[
               AppBadge(
-                view.isCustom ? 'Custom workflow' : 'Default workflow',
+                view.isCustom
+                    ? context.tr(
+                        'agents.workflow.customBadge',
+                        'Custom workflow',
+                      )
+                    : context.tr(
+                        'agents.workflow.defaultBadge',
+                        'Default workflow',
+                      ),
                 tone: view.isCustom ? AppBadgeTone.accent : AppBadgeTone.neutral,
                 icon: FluentIcons.bot_20_regular,
               ),
-              AppBadge('${view.graph.nodes.length} steps'),
-              AppBadge('up to ${view.graph.maxSteps} moves per run'),
+              AppBadge(
+                context.tr(
+                  'agents.workflow.stepCount',
+                  '{count} steps',
+                  args: <String, Object?>{'count': view.graph.nodes.length},
+                ),
+              ),
+              AppBadge(
+                context.tr(
+                  'agents.workflow.maxMoves',
+                  'up to {count} moves per run',
+                  args: <String, Object?>{'count': view.graph.maxSteps},
+                ),
+              ),
             ],
           ),
           if (view.graph.description.isNotEmpty) ...<Widget>[
@@ -203,10 +234,21 @@ final class _AgentWorkflowSectionState extends State<AgentWorkflowSection> {
             ),
           ],
           if (view.error case final String problem)
-            AppFormError(error: 'This workflow is not valid: $problem'),
+            AppFormError(
+              error: context.tr(
+                'agents.workflow.notValid',
+                'This workflow is not valid: {problem}',
+                args: <String, Object?>{'problem': problem},
+              ),
+            ),
           const SizedBox(height: 10),
           if (view.graph.nodes.isEmpty)
-            const AppEmptyMessage('This workflow has no steps.')
+            AppEmptyMessage(
+              context.tr(
+                'agents.workflow.noSteps',
+                'This workflow has no steps.',
+              ),
+            )
           else
             _GraphBoard(
               graph: view.graph,
@@ -221,20 +263,33 @@ final class _AgentWorkflowSectionState extends State<AgentWorkflowSection> {
           ],
         ],
         if (_error case final Object error)
-          AppFormError(error: 'Workflow operation failed: ${_describe(error)}'),
+          AppFormError(
+            error: context.tr(
+              'agents.workflow.operationFailed',
+              'Workflow operation failed: {error}',
+              args: <String, Object?>{'error': _describe(error)},
+            ),
+          ),
         const SizedBox(height: 8),
         AppButtonRow(
           children: <Widget>[
             if (view?.isCustom ?? false)
               OutlinedButton(
                 onPressed: _isBusy ? null : () => unawaited(_useDefault()),
-                child: const Text('Use default'),
+                child: Text(
+                  context.tr('agents.workflow.useDefault', 'Use default'),
+                ),
               ),
             FilledButton.icon(
               onPressed: _isBusy ? null : () => unawaited(_edit()),
               icon: const Icon(FluentIcons.edit_20_regular, size: 18),
               label: Text(
-                view?.isCustom ?? false ? 'Edit workflow' : 'Customise workflow',
+                view?.isCustom ?? false
+                    ? context.tr('agents.workflow.edit', 'Edit workflow')
+                    : context.tr(
+                        'agents.workflow.customise',
+                        'Customise workflow',
+                      ),
               ),
             ),
           ],
@@ -321,6 +376,7 @@ final class _GraphBoard extends StatelessWidget {
 
 /// How each kind of step looks on the diagram.
 ({IconData icon, Color background, Color foreground, String label}) _nodeStyle(
+  BuildContext context,
   ColorScheme colors,
   AgentGraphNode node,
 ) => switch (node.type) {
@@ -328,43 +384,58 @@ final class _GraphBoard extends StatelessWidget {
     icon: FluentIcons.bot_20_regular,
     background: colors.primaryContainer,
     foreground: colors.onPrimaryContainer,
-    label: node.stream ? 'Model · answers' : 'Model · internal',
+    label: node.stream
+        ? context.tr('agents.workflow.nodeModelAnswers', 'Model · answers')
+        : context.tr('agents.workflow.nodeModelInternal', 'Model · internal'),
   ),
   'tool' => (
     icon: FluentIcons.flash_20_regular,
     background: colors.tertiaryContainer,
     foreground: colors.onTertiaryContainer,
-    label: 'Tool',
+    label: context.tr('agents.workflow.nodeTool', 'Tool'),
   ),
   'condition' => (
     icon: Icons.alt_route,
     background: colors.secondaryContainer,
     foreground: colors.onSecondaryContainer,
-    label: 'Decision',
+    label: context.tr('agents.workflow.nodeDecision', 'Decision'),
   ),
   _ => (
     icon: Icons.flag_outlined,
     background: colors.surfaceContainerHighest,
     foreground: colors.onSurface,
-    label: 'Finish',
+    label: context.tr('agents.workflow.nodeFinish', 'Finish'),
   ),
 };
 
 /// What a card says about a step, in a line or two.
-String _nodeSummary(AgentGraphNode node) {
+String _nodeSummary(BuildContext context, AgentGraphNode node) {
   switch (node.type) {
     case 'llm':
       final String prompt = (node.prompt ?? '').trim().replaceAll(
         RegExp(r'\s+'),
         ' ',
       );
-      return prompt.isEmpty ? 'No prompt' : prompt;
+      return prompt.isEmpty
+          ? context.tr('agents.workflow.noPrompt', 'No prompt')
+          : prompt;
     case 'tool':
-      return 'Calls ${node.tool ?? 'a tool'}';
+      return context.tr(
+        'agents.workflow.callsTool',
+        'Calls {tool}',
+        args: <String, Object?>{
+          'tool':
+              node.tool ??
+              context.tr('agents.workflow.aTool', 'a tool'),
+        },
+      );
     case 'condition':
-      return 'Chooses the next step';
+      return context.tr(
+        'agents.workflow.choosesNext',
+        'Chooses the next step',
+      );
     default:
-      return 'The run ends here';
+      return context.tr('agents.workflow.runEnds', 'The run ends here');
   }
 }
 
@@ -385,11 +456,15 @@ final class _NodeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
-    final style = _nodeStyle(colors, node);
+    final style = _nodeStyle(context, colors, node);
     return Semantics(
       button: true,
       selected: isSelected,
-      label: '${style.label} step ${node.id}',
+      label: context.tr(
+        'agents.workflow.nodeSemantics',
+        '{kind} step {id}',
+        args: <String, Object?>{'kind': style.label, 'id': node.id},
+      ),
       child: GestureDetector(
         onTap: onTap,
         child: Container(
@@ -424,7 +499,7 @@ final class _NodeCard extends StatelessWidget {
                   ),
                   if (isEntry)
                     Text(
-                      'START',
+                      context.tr('agents.workflow.startCaps', 'START'),
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: style.foreground,
                         fontWeight: FontWeight.w700,
@@ -435,7 +510,7 @@ final class _NodeCard extends StatelessWidget {
               const SizedBox(height: 4),
               Expanded(
                 child: Text(
-                  _nodeSummary(node),
+                  _nodeSummary(context, node),
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -470,7 +545,7 @@ final class _NodeDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
-    final style = _nodeStyle(colors, node);
+    final style = _nodeStyle(context, colors, node);
     final TextStyle? muted = theme.textTheme.bodySmall?.copyWith(
       color: colors.onSurfaceVariant,
     );
@@ -494,12 +569,16 @@ final class _NodeDetails extends StatelessWidget {
                   style: theme.textTheme.titleSmall,
                 ),
               ),
-              if (node.id == graph.entryNode) const AppBadge('Start'),
+              if (node.id == graph.entryNode)
+                AppBadge(context.tr('agents.workflow.start', 'Start')),
             ],
           ),
           if (node.type == 'llm') ...<Widget>[
             const SizedBox(height: 8),
-            Text('Prompt', style: theme.textTheme.labelLarge),
+            Text(
+              context.tr('agents.workflow.prompt', 'Prompt'),
+              style: theme.textTheme.labelLarge,
+            ),
             const SizedBox(height: 4),
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 160),
@@ -512,7 +591,10 @@ final class _NodeDetails extends StatelessWidget {
             ),
             if (node.tools.isNotEmpty) ...<Widget>[
               const SizedBox(height: 8),
-              Text('Tools', style: theme.textTheme.labelLarge),
+              Text(
+                context.tr('agents.workflow.tools', 'Tools'),
+                style: theme.textTheme.labelLarge,
+              ),
               const SizedBox(height: 4),
               Wrap(
                 spacing: 6,
@@ -525,18 +607,32 @@ final class _NodeDetails extends StatelessWidget {
             if (node.outputState != null) ...<Widget>[
               const SizedBox(height: 8),
               Text(
-                'Saves its answer as “${node.outputState}” for later steps.',
+                context.tr(
+                  'agents.workflow.savesAnswer',
+                  'Saves its answer as “{name}” for later steps.',
+                  args: <String, Object?>{'name': node.outputState},
+                ),
                 style: muted,
               ),
             ],
           ],
           if (node.type == 'tool') ...<Widget>[
             const SizedBox(height: 8),
-            Text('Calls ${node.tool ?? '—'}', style: theme.textTheme.bodyMedium),
+            Text(
+              context.tr(
+                'agents.workflow.callsTool',
+                'Calls {tool}',
+                args: <String, Object?>{'tool': node.tool ?? '—'},
+              ),
+              style: theme.textTheme.bodyMedium,
+            ),
           ],
           if (node.transitions.isNotEmpty) ...<Widget>[
             const SizedBox(height: 10),
-            Text('Then', style: theme.textTheme.labelLarge),
+            Text(
+              context.tr('agents.workflow.then', 'Then'),
+              style: theme.textTheme.labelLarge,
+            ),
             const SizedBox(height: 4),
             for (final AgentGraphTransition transition in node.transitions)
               Padding(
@@ -544,8 +640,15 @@ final class _NodeDetails extends StatelessWidget {
                 child: Text(
                   transition.condition == null
                       ? '→ ${transition.target}'
-                          '${node.transitions.length > 1 ? '  (otherwise)' : ''}'
-                      : '→ ${transition.target}  when ${transition.condition!.label}',
+                            '${node.transitions.length > 1 ? '  ${context.tr('agents.workflow.otherwise', '(otherwise)')}' : ''}'
+                      : context.tr(
+                          'agents.workflow.transitionWhen',
+                          '→ {target}  when {condition}',
+                          args: <String, Object?>{
+                            'target': transition.target,
+                            'condition': transition.condition!.label,
+                          },
+                        ),
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -633,16 +736,19 @@ final class _GraphEditorDialogState extends State<_GraphEditorDialog> {
     final ThemeData theme = Theme.of(context);
     final AgentGraphCheck? result = _result;
     return AppDialog(
-      title: 'Edit workflow',
+      title: context.tr('agents.workflow.edit', 'Edit workflow'),
       width: 680,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Text(
-            'Steps are nodes (model, tool, decision, end). Each node lists '
-            'where it can go next; the first transition whose condition holds '
-            'is taken. Check validates it before saving.',
+            context.tr(
+              'agents.workflow.editorHelp',
+              'Steps are nodes (model, tool, decision, end). Each node lists '
+                  'where it can go next; the first transition whose condition holds '
+                  'is taken. Check validates it before saving.',
+            ),
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -659,7 +765,7 @@ final class _GraphEditorDialogState extends State<_GraphEditorDialog> {
           if (result != null && result.ok) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              'This workflow is valid.',
+              context.tr('agents.workflow.valid', 'This workflow is valid.'),
               style: theme.textTheme.labelLarge?.copyWith(
                 color: theme.colorScheme.primary,
               ),
@@ -668,27 +774,42 @@ final class _GraphEditorDialogState extends State<_GraphEditorDialog> {
               SelectableText(result.outline!, style: theme.textTheme.bodySmall),
           ],
           if (result != null && !result.ok)
-            AppFormError(error: result.error ?? 'The workflow is not valid.'),
+            AppFormError(
+              error:
+                  result.error ??
+                  context.tr(
+                    'agents.workflow.invalid',
+                    'The workflow is not valid.',
+                  ),
+            ),
           if (_problem case final Object error)
-            AppFormError(error: 'Could not check: ${_describe(error)}'),
+            AppFormError(
+              error: context.tr(
+                'agents.workflow.checkFailed',
+                'Could not check: {error}',
+                args: <String, Object?>{'error': _describe(error)},
+              ),
+            ),
         ],
       ),
       actions: <Widget>[
         TextButton(
           onPressed: _isBusy ? null : () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(context.tr('agents.workflow.cancel', 'Cancel')),
         ),
         OutlinedButton(
           onPressed: _isBusy ? null : () => unawaited(_useTemplate()),
-          child: const Text('Start from template'),
+          child: Text(
+            context.tr('agents.workflow.fromTemplate', 'Start from template'),
+          ),
         ),
         OutlinedButton(
           onPressed: _isBusy ? null : () => unawaited(_check(thenSave: false)),
-          child: const Text('Check'),
+          child: Text(context.tr('agents.workflow.check', 'Check')),
         ),
         FilledButton(
           onPressed: _isBusy ? null : () => unawaited(_check(thenSave: true)),
-          child: const Text('Save'),
+          child: Text(context.tr('agents.workflow.save', 'Save')),
         ),
       ],
     );
@@ -752,7 +873,12 @@ final class _AgentSkillsSectionState extends State<AgentSkillsSection> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _error = StateError('The Subconscious engine is not connected.');
+          _error = StateError(
+            context.tr(
+              'agents.skills.engineNotConnected',
+              'The Subconscious engine is not connected.',
+            ),
+          );
         });
       }
       return;
@@ -818,11 +944,19 @@ final class _AgentSkillsSectionState extends State<AgentSkillsSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         AppSwitchTile(
-          title: 'Choose skills for this agent',
+          title: context.tr(
+            'agents.skills.choose',
+            'Choose skills for this agent',
+          ),
           subtitle: _isPicking
-              ? 'Pick the skills it works with. With none picked it uses the '
-                    "workspace's."
-              : "It uses the workspace's skills.",
+              ? context.tr(
+                  'agents.skills.pickHelp',
+                  "Pick the skills it works with. With none picked it uses the workspace's.",
+                )
+              : context.tr(
+                  'agents.skills.usesWorkspace',
+                  "It uses the workspace's skills.",
+                ),
           value: _isPicking,
           onChanged: _isBusy
               ? null
@@ -838,7 +972,9 @@ final class _AgentSkillsSectionState extends State<AgentSkillsSection> {
               child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
             )
           else if (_skills.isEmpty)
-            const AppEmptyMessage('No skills are set up yet.')
+            AppEmptyMessage(
+              context.tr('agents.skills.none', 'No skills are set up yet.'),
+            )
           else
             for (final SkillEntry skill in _skills)
               AppSwitchTile(
@@ -856,7 +992,11 @@ final class _AgentSkillsSectionState extends State<AgentSkillsSection> {
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: AppFormError(
-              error: 'Skills operation failed: ${_describe(error)}',
+              error: context.tr(
+                'agents.skills.operationFailed',
+                'Skills operation failed: {error}',
+                args: <String, Object?>{'error': _describe(error)},
+              ),
             ),
           ),
         Padding(

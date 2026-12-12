@@ -49,6 +49,9 @@ class _BusSocket:
 class _HeadlessSession(WebSocketSession):
     """A headless ``WebSocketSession`` whose approvals follow the agent's config, never a human."""
 
+    # Nobody is watching, so tools that need a person's consent (desktop control) are not offered.
+    unattended = True
+
     def __init__(self, app: Any, thread_uuid: str, approval: Any) -> None:
         super().__init__(_BusSocket(app, thread_uuid))
         self._approval = approval

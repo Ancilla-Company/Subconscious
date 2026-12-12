@@ -60,7 +60,24 @@ async def delete_thread(request: Request) -> Response:
 
 async def list_messages(request: Request) -> Response:
     async with request.app.state.database.session() as session:
-        return json_response(await MessageService(session).list(request.path_params["uuid"]))
+        query = request.query_params
+        return json_response(await MessageService(session).list(
+            request.path_params["uuid"], limit=_int(query.get("limit")), before=query.get("before"),
+            around=query.get("around")))
+
+
+async def search_messages(request: Request) -> Response:
+    async with request.app.state.database.session() as session:
+        query = request.query_params
+        return json_response(await MessageService(session).search(
+            request.path_params["uuid"], query.get("q", ""), _int(query.get("limit")) or 50))
+
+
+def _int(value: str | None) -> int | None:
+    try:
+        return max(1, int(value)) if value else None
+    except ValueError:
+        return None
 
 
 async def create_message(request: Request) -> Response:

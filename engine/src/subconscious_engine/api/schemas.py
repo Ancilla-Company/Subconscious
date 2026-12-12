@@ -3,8 +3,10 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
+
+from subconscious_engine.rag.scope import validate_scope_json
 
 
 class WireModel(BaseModel):
@@ -21,6 +23,9 @@ class WorkspaceDto(WireModel):
     directories: str | None = None
     approval_config: str | None = None
     rag_config: str | None = None
+    # Directory allowlist for RAG/knowledge-graph access, e.g.
+    # {"roots": {"0": ["business/marketing"]}}; null means no restriction.
+    rag_scopes: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -33,6 +38,12 @@ class CreateWorkspaceRequest(WireModel):
     directories: str | None = None
     approval_config: str | None = None
     rag_config: str | None = None
+    rag_scopes: str | None = None
+
+    @field_validator("rag_scopes")
+    @classmethod
+    def _check_scope(cls, value: str | None) -> str | None:
+        return validate_scope_json(value)
 
 
 class ThreadDto(WireModel):
@@ -44,6 +55,8 @@ class ThreadDto(WireModel):
     default_model_id: str | None = None
     tools_config: str | None = None
     approval_config: str | None = None
+    # Directory allowlist for this thread; it can only narrow the workspace's and agent's.
+    rag_scopes: str | None = None
     # Set when the thread is a conversation with an agent; null for a human thread.
     agent_uuid: str | None = None
     created_at: datetime
@@ -57,8 +70,14 @@ class CreateThreadRequest(WireModel):
     default_model_id: str | None = None
     tools_config: str | None = None
     approval_config: str | None = None
+    rag_scopes: str | None = None
     # Bind the new thread to an agent, so chatting in it runs that agent.
     agent_uuid: str | None = None
+
+    @field_validator("rag_scopes")
+    @classmethod
+    def _check_scope(cls, value: str | None) -> str | None:
+        return validate_scope_json(value)
 
 
 class UpdateThreadRequest(WireModel):
@@ -67,6 +86,12 @@ class UpdateThreadRequest(WireModel):
     default_model_id: str | None = None
     tools_config: str | None = None
     approval_config: str | None = None
+    rag_scopes: str | None = None
+
+    @field_validator("rag_scopes")
+    @classmethod
+    def _check_scope(cls, value: str | None) -> str | None:
+        return validate_scope_json(value)
 
 
 class AttachmentDto(WireModel):

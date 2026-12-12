@@ -44,11 +44,13 @@ def test_legacy_database_is_upgraded_on_startup(tmp_path: Path) -> None:
     path = tmp_path / "subconscious.db"
     _legacy_db(path)
     assert sorted(_drift(path)) == [
-        "agents (table missing)", "app_state.client", "message_media (table missing)",
+        "agent_connections (table missing)", "agents (table missing)", "app_state.client",
+        "connections (table missing)", "message_media (table missing)",
         "messages.author_agent_uuid", "messages.elapsed_ms", "messages.input_tokens",
         "messages.output_tokens", "messages.total_tokens", "plugin_data (table missing)",
         "plugins (table missing)", "skills (table missing)", "threads.agent_uuid", "threads.kind",
-        "tool_registry.config_json", "triggers (table missing)"]
+        "threads.rag_scopes", "tool_registry.config_json", "triggers (table missing)",
+        "workspaces.rag_scopes"]
 
     async def run() -> tuple[Path | None, list]:
         database = Database(path)
@@ -79,7 +81,7 @@ def test_migrate_twice_is_noop(tmp_path: Path) -> None:
     _legacy_db(path)
     engine = create_engine(f"sqlite:///{path}")
     with engine.begin() as connection:
-        assert migrations.migrate(connection) == [3, 4, 5, 6, 7, 8, 9, 10, 11]
+        assert migrations.migrate(connection) == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     with engine.begin() as connection:
         assert migrations.migrate(connection) == []
     engine.dispose()
@@ -101,10 +103,10 @@ def test_migration_four_adds_tool_registry_config_json_to_a_version_three_databa
         connection.close()
     engine = create_engine(f"sqlite:///{path}")
     with engine.begin() as connection:
-        assert migrations.migrate(connection) == [4, 5, 6, 7, 8, 9, 10, 11]
+        assert migrations.migrate(connection) == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         assert "config_json" in migrations._columns(connection, "tool_registry")
         assert connection.execute(text("SELECT name, config_json FROM tool_registry")).all() == [("legacy", None)]
-        assert migrations.LATEST_VERSION == 11
+        assert migrations.LATEST_VERSION == 14
         assert "agents" in migrations.inspect(connection).get_table_names()
         assert "skills" in migrations.inspect(connection).get_table_names()
         assert "plugins" in migrations.inspect(connection).get_table_names()
@@ -131,11 +133,13 @@ def test_drift_is_logged_not_raised(tmp_path: Path, caplog) -> None:
     engine = create_engine(f"sqlite:///{path}")
     with caplog.at_level(logging.ERROR, logger="uvicorn.error"), engine.connect() as connection:
         assert sorted(migrations.log_schema_drift(connection)) == [
-            "agents (table missing)", "app_state.client", "message_media (table missing)",
+            "agent_connections (table missing)", "agents (table missing)", "app_state.client",
+            "connections (table missing)", "message_media (table missing)",
             "messages.author_agent_uuid", "messages.elapsed_ms", "messages.input_tokens",
             "messages.output_tokens", "messages.total_tokens", "plugin_data (table missing)",
             "plugins (table missing)", "skills (table missing)", "threads.agent_uuid", "threads.kind",
-            "tool_registry.config_json", "triggers (table missing)"]
+            "threads.rag_scopes", "tool_registry.config_json", "triggers (table missing)",
+        "workspaces.rag_scopes"]
     engine.dispose()
     assert "app_state.client" in caplog.text
 

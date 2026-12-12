@@ -73,6 +73,39 @@ void main() {
       expect(taps, 1);
     });
 
+    testWidgets('trailing widgets stay at the right edge', (tester) async {
+      await tester.pumpWidget(
+        _app(
+          SizedBox(
+            width: 300,
+            child: AppToolbar(
+              children: <Widget>[
+                AppIconButton(
+                  icon: Icons.add,
+                  tooltip: 'Add',
+                  onPressed: () {},
+                ),
+              ],
+              trailing: <Widget>[
+                AppIconButton(
+                  icon: Icons.save,
+                  tooltip: 'Save',
+                  onPressed: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final Rect toolbar = tester.getRect(find.byType(AppToolbar));
+      final Rect save = tester.getRect(find.byTooltip('Save'));
+      expect(save.right, toolbar.right - 4);
+      expect(
+        tester.getRect(find.byTooltip('Add')).left,
+        lessThan(save.left),
+      );
+    });
+
     testWidgets('AppTextToggle reports taps and selection', (tester) async {
       bool selected = false;
       await tester.pumpWidget(

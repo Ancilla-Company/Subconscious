@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../forms/app_form_theme.dart';
 import '../forms/app_form_widgets.dart';
+import '../l10n/app_strings.dart';
+import '../tokens/app_a11y.dart';
 import '../tokens/app_radii.dart';
 
 /// The body of a bottom sheet: a drag handle, an optional [title], and the
@@ -18,7 +20,7 @@ final class AppBottomSheet extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
     return AnimatedPadding(
-      duration: const Duration(milliseconds: 100),
+      duration: AppA11y.motion(context, const Duration(milliseconds: 100)),
       padding: EdgeInsets.only(bottom: keyboard),
       // While the keyboard is up it already covers the home indicator, so the
       // bottom safe area would only add a gap above the keys.
@@ -33,7 +35,8 @@ final class AppBottomSheet extends StatelessWidget {
             children: <Widget>[
               Center(
                 child: Semantics(
-                  label: 'Drag handle',
+                  label: context.tr('kit.dragHandle', 'Drag handle'),
+                  onDismiss: () => Navigator.maybePop(context),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: colors.outlineVariant,
@@ -45,7 +48,7 @@ final class AppBottomSheet extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               if (title != null) ...<Widget>[
-                AppSectionHeading(title: title!),
+                AppSectionHeading(title: title!, level: 1),
                 const SizedBox(height: 12),
               ],
               child,

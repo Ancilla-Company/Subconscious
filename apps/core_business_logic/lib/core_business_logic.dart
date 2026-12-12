@@ -36,6 +36,7 @@ export 'models/chat_activity.dart';
 export 'models/client_tool_models.dart';
 export 'models/task_models.dart';
 export 'models/dashboard_summary.dart';
+export 'models/connection_models.dart';
 export 'models/engine_models.dart';
 export 'repositories/dashboard_repository.dart';
 export 'repositories/engine_repository.dart';

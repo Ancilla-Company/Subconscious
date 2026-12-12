@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 
+import '../l10n/app_strings.dart';
 import '../tokens/app_radii.dart';
 import '../tokens/app_spacing.dart';
 
@@ -135,7 +138,15 @@ final class AppListRow extends StatelessWidget {
       selected: selected,
       enabled: onTap != null,
       excludeSemantics: true,
-      label: semanticLabel ?? (subtitle == null ? title : '$title, $subtitle'),
+      label:
+          semanticLabel ??
+          (subtitle == null
+              ? title
+              : context.tr(
+                  'kit.listRow.semantics',
+                  '{title}, {subtitle}',
+                  args: <String, Object?>{'title': title, 'subtitle': subtitle},
+                )),
       onTap: onTap,
       onLongPress: onLongPress,
       child: child,
@@ -190,8 +201,13 @@ final class AppTreeRow extends StatelessWidget {
     this.subtitle,
     this.tooltip,
     this.onSecondaryTapDown,
+    this.expanded,
     super.key,
   });
+
+  /// For a folder row: whether it is open. Null for a file or a placeholder.
+  /// Announced to screen readers together with the row's level.
+  final bool? expanded;
 
   final String label;
 
@@ -221,15 +237,44 @@ final class AppTreeRow extends StatelessWidget {
     final ColorScheme colors = theme.colorScheme;
     final bool emphasized = selected || highlighted;
     const BorderRadius radius = AppRadii.standard;
+    final GestureTapDownCallback? menu = onSecondaryTapDown;
+    // The keyboard route to the context menu: the Menu key or Shift+F10 opens
+    // it beside the row, as a right click would.
+    void openMenuFromKeyboard(BuildContext rowContext) {
+      final RenderObject? box = rowContext.findRenderObject();
+      if (menu == null || box is! RenderBox || !box.attached) return;
+      final Offset at = box.localToGlobal(
+        Offset(box.size.width / 2, box.size.height),
+      );
+      menu(TapDownDetails(globalPosition: at, localPosition: Offset.zero));
+    }
+
     return Semantics(
       button: onTap != null,
       selected: selected,
+      expanded: expanded,
       excludeSemantics: true,
       label: label,
+      value: subtitle,
+      hint: context.tr('kit.level', 'Level {n}', args: {'n': depth + 1}),
       onTap: onTap,
+      customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+        if (menu != null)
+          CustomSemanticsAction(label: context.tr('kit.showMenu', 'Show menu')): () =>
+              openMenuFromKeyboard(context),
+      },
       child: Padding(
         padding: const EdgeInsets.fromLTRB(4, 0, 4, AppSpacing.header),
-        child: Material(
+        child: CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              if (menu != null) ...<ShortcutActivator, VoidCallback>{
+                const SingleActivator(LogicalKeyboardKey.contextMenu): () =>
+                    openMenuFromKeyboard(context),
+                const SingleActivator(LogicalKeyboardKey.f10, shift: true):
+                    () => openMenuFromKeyboard(context),
+              },
+            },
+            child: Material(
           color: emphasized ? colors.secondaryContainer : Colors.transparent,
           borderRadius: radius,
           child: InkWell(
@@ -289,6 +334,7 @@ final class AppTreeRow extends StatelessWidget {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

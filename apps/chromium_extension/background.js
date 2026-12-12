@@ -1,8 +1,11 @@
-// Minimal MV3 service worker (event-only; no persistent state, no DOM, no Flutter).
-// Its sole job is to make the toolbar icon open the agentic chat in the side panel
-// instead of a popup. The manifest action has no `default_popup`, so a click reaches
-// `chrome.action.onClicked`.
-'use strict';
+// MV3 service worker module.
+//
+// 1. Makes the toolbar icon open the agentic chat in the side panel. The manifest action has no
+//    `default_popup`, so a click reaches `chrome.action.onClicked`.
+// 2. Runs the engine bridge (bridge.js): connects to the paired engine on its own and serves the
+//    `browser` tools, so an agent can drive the browser while the side panel is closed. It cannot
+//    open the side panel itself (that needs a user gesture); it does not need to.
+import { startBridge } from './bridge.js';
 
 // Preferred path: the browser opens the side panel itself on the action click, inside
 // the user gesture. Supported on Chrome/Edge 116+ (our minimum_chrome_version).
@@ -28,3 +31,6 @@ chrome.action.onClicked.addListener(async (tab) => {
     console.debug('sidePanel.open failed', e);
   }
 });
+
+// Listeners must be registered synchronously at the top level so a restarted worker receives its events.
+startBridge();

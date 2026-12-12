@@ -1,5 +1,6 @@
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 /// Which of a plugin's manifest views to render.
 enum PluginViewSlot { context, main }
@@ -27,11 +28,14 @@ final class PluginView extends StatelessWidget {
   final String? activeWorkspaceUuid;
 
   @override
-  Widget build(BuildContext context) => const Center(
+  Widget build(BuildContext context) => Center(
     child: Padding(
-      padding: EdgeInsets.all(24),
+      padding: const EdgeInsets.all(24),
       child: Text(
-        'Plugins are not available on this platform yet.',
+        context.tr(
+          'plugins.view.unsupported',
+          'Plugins are not available on this platform yet.',
+        ),
         textAlign: TextAlign.center,
       ),
     ),

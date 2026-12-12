@@ -110,14 +110,18 @@ async def list_models(request: Request) -> Response:
         resolver = getattr(request.app.state, "capability_resolver", None)
         dev_models = getattr(request.app.state, "dev_models", False) is True
         if resolver is None:
-            return _json_model(
-                build_model_catalog(configurations, include_dev_models=dev_models)
-            )
-        return _json_model(
-            await build_model_catalog_with_capabilities(
+            catalog = build_model_catalog(configurations, include_dev_models=dev_models)
+        else:
+            catalog = await build_model_catalog_with_capabilities(
                 configurations, resolver, include_dev_models=dev_models
             )
-        )
+        # The on-device speech model, once the user has chosen and downloaded one. It comes
+        # last so a model the user configured themselves is still preferred for dictation.
+        local = getattr(request.app.state, "local_speech", None)
+        local_model = local.model_dto() if local is not None else None
+        if local_model is not None:
+            catalog = [*catalog, local_model]
+        return _json_model(catalog)
     except ModelConfigurationStoreError as error:
         _LOG.warning("api.model_routes.list_models: handled ModelConfigurationStoreError; continuing with fallback", exc_info=True)
         return _storage_problem(error)

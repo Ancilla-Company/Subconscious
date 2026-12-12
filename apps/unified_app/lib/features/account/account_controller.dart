@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import '../extension/extension_pairing_controller.dart';
 import '../hive/hive_runtime.dart';
@@ -52,8 +53,8 @@ final class AccountController extends ChangeNotifier {
   /// The server session when this device uses a remote engine, else null.
   HiveRuntime? get serverRuntime => thinClient ? session : null;
 
-  static const String sessionExpiredMessage =
-      'Your session expired. Sign in again.';
+  static String get sessionExpiredMessage =>
+      trs('account.panel.sessionExpired', 'Your session expired. Sign in again.');
 
   bool get usesServerAccount => thinClient;
 
@@ -68,7 +69,7 @@ final class AccountController extends ChangeNotifier {
 
   String get sidebarTooltip {
     final AccountUser? currentUser = _user;
-    if (currentUser == null) return 'Account';
+    if (currentUser == null) return trs('account.panel.title', 'Account');
     final String displayName = currentUser.displayName?.trim() ?? '';
     return displayName.isEmpty
         ? currentUser.email
@@ -251,28 +252,40 @@ final class AccountController extends ChangeNotifier {
     try {
       final RestEngineClient? client = await clientProvider();
       if (client == null) {
-        notice =
-            'Signed in. The local engine is not connected, so it was not '
-            'linked to your account yet.';
+        notice = trs(
+          'account.panel.engineNotConnected',
+          'Signed in. The local engine is not connected, so it was not '
+              'linked to your account yet.',
+        );
         return;
       }
       await link(client);
     } on EngineApiException catch (caughtError) {
-      final String message = caughtError.engineMessage ?? 'no details';
+      final String message =
+          caughtError.engineMessage ??
+          trs('account.panel.noDetails', 'no details');
       debugPrint(
         'Could not sign the local engine in: '
         '${caughtError.statusCode} $message',
       );
-      notice =
-          'Signed in to the server, but the local engine was refused '
-          '(${caughtError.statusCode}): $message';
+      notice = trs(
+        'account.panel.engineRefused',
+        'Signed in to the server, but the local engine was refused '
+            '({status}): {message}',
+        args: <String, Object?>{
+          'status': caughtError.statusCode,
+          'message': message,
+        },
+      );
     } on Object catch (caughtError) {
       debugPrint(
         'Could not sign the local engine in: ${caughtError.runtimeType}',
       );
-      notice =
-          'Signed in, but the local engine could not be linked to your '
-          'account. Try signing out and in again.';
+      notice = trs(
+        'account.panel.engineLinkFailed',
+        'Signed in, but the local engine could not be linked to your '
+            'account. Try signing out and in again.',
+      );
     }
   }
 
@@ -337,10 +350,17 @@ final class AccountController extends ChangeNotifier {
   static String _resetMessageFor(Object error) {
     if (error is HiveApiException) {
       if (error.statusCode == 429) {
-        return 'Too many attempts. Wait a few minutes and try again.';
+        return trs(
+          'account.panel.tooManyAttempts',
+          'Too many attempts. Wait a few minutes and try again.',
+        );
       }
       if (error.statusCode == 400) {
-        return '${error.message} Request a new code if it keeps failing.';
+        return trs(
+          'account.panel.requestNewCode',
+          '{message} Request a new code if it keeps failing.',
+          args: <String, Object?>{'message': error.message},
+        );
       }
     }
     return _messageFor(error);
@@ -350,7 +370,10 @@ final class AccountController extends ChangeNotifier {
     if (error is HiveApiException) return error.message;
     if (error is FormatException) return error.message;
     if (error is StateError) return error.message.toString();
-    return 'Could not reach the Subconscious server. Check your connection '
-        'and try again.';
+    return trs(
+      'account.panel.serverUnreachable',
+      'Could not reach the Subconscious server. Check your connection '
+          'and try again.',
+    );
   }
 }

@@ -17,6 +17,7 @@ final class AppExpansionCard extends StatelessWidget {
     required this.onToggle,
     this.subtitle,
     this.trailingLabel,
+    this.leading,
     this.child,
     this.margin = const EdgeInsets.only(top: 10),
     super.key,
@@ -27,6 +28,9 @@ final class AppExpansionCard extends StatelessWidget {
 
   /// Short status text at the end of the header, one line.
   final String? trailingLabel;
+
+  /// A widget at the start of the header, for example an `AppServiceLogo`.
+  final Widget? leading;
   final bool expanded;
   final VoidCallback onToggle;
 
@@ -39,6 +43,7 @@ final class AppExpansionCard extends StatelessWidget {
     title: title,
     subtitle: subtitle,
     margin: margin,
+    leading: leading,
     expanded: expanded && child != null,
     onToggle: onToggle,
     trailing: trailingLabel == null

@@ -5,6 +5,7 @@ import 'package:unified_app/features/editor/presentation/find_bar.dart';
 import 'package:unified_app/features/editor/presentation/find_model.dart';
 
 void main() {
+
   testWidgets('the find box is a kit field as tall as the buttons beside it', (
     WidgetTester tester,
   ) async {
@@ -50,5 +51,5 @@ void main() {
     await tester.pump();
     expect(model.query, 'model');
     expect(find.text('1 of 2'), findsOneWidget);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

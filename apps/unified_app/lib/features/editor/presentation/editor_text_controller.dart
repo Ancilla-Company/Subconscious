@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import 'editor_fonts.dart';
+import 'markdown/markdown_tables.dart';
 import 'markdown/markdown_tokenizer.dart';
 import 'tab_display.dart';
 
@@ -56,7 +57,7 @@ class EditorTextController extends TextEditingController {
   /// null to draw it normally. A hidden run keeps its place in the text, so
   /// offsets, selection and the saved bytes are unaffected.
   @protected
-  TextStyle? hiddenStyle(MdRun run, TextRange revealed) => null;
+  TextStyle? hiddenStyle(MdRun run, TextRange revealed, TextStyle base) => null;
 
   @override
   TextSpan buildTextSpan({
@@ -130,7 +131,7 @@ class EditorTextController extends TextEditingController {
             to = composing.start;
           }
         }
-        TextStyle? segment = hiddenStyle(run, revealed) ?? runStyle;
+        TextStyle? segment = hiddenStyle(run, revealed, base) ?? runStyle;
         if (inMatch) {
           segment = (segment ?? const TextStyle()).copyWith(
             backgroundColor: inCurrent ? currentColor : matchColor,
@@ -222,21 +223,76 @@ final class MarkdownTextController extends EditorTextController {
     0.95,
   ];
 
-  @override
-  List<MdRun> computeRuns(String text) =>
-      _styled ? tokenizeMarkdown(text) : const <MdRun>[];
+  String? _tablesText;
+  List<MdTable> _tables = const <MdTable>[];
 
-  /// Formatting symbols that can be hidden: the markers of emphasis, inline
-  /// code, links, headings and quotes, and link destinations. Code fences,
-  /// rules, tables and HTML stay visible.
-  static const int _keepVisible =
-      MdFlag.rule | MdFlag.codeBlock | MdFlag.tablePipe | MdFlag.html;
+  /// The pipe tables in the current text, or none when styling is off.
+  List<MdTable> get tables => _tablesFor(text);
 
-  /// The lines the selection touches. Their symbols are shown so the text can
-  /// be edited, and every other line shows only the formatted result.
+  List<MdTable> _tablesFor(String text) {
+    if (!_styled) return const <MdTable>[];
+    final String? cached = _tablesText;
+    if (cached == null || !(identical(cached, text) || cached == text)) {
+      _tablesText = text;
+      _tables = findMarkdownTables(text);
+    }
+    return _tables;
+  }
+
+  /// Whether the selection is inside [table], which then shows its source
+  /// instead of the grid.
+  bool isTableRevealed(MdTable table) {
+    final TextSelection selection = value.selection;
+    if (!selection.isValid) return false;
+    final TextRange line = _lineRange(text, selection);
+    return line.start <= table.end && line.end >= table.start;
+  }
+
   @override
-  TextRange revealedRange(String text, TextSelection selection) {
-    if (!_styled || !selection.isValid) return TextRange.empty;
+  List<MdRun> computeRuns(String text) {
+    if (!_styled) return const <MdRun>[];
+    return _flagTables(tokenizeMarkdown(text), _tablesFor(text));
+  }
+
+  /// Marks every run that lies on a table line with [MdFlag.tableLine], so
+  /// [hiddenStyle] can collapse the source of a table that is not being
+  /// edited. Runs are cut at the line boundaries so no run straddles a table
+  /// edge.
+  static List<MdRun> _flagTables(List<MdRun> runs, List<MdTable> tables) {
+    if (tables.isEmpty) return runs;
+    final List<(int, int, int)> segments = <(int, int, int)>[
+      for (final MdTable table in tables)
+        for (int line = 0; line < table.lines.length; line++)
+          (table.lines[line].start, table.lineEnds[line], MdFlag.tableLine),
+    ];
+    final List<MdRun> out = <MdRun>[];
+    int segment = 0;
+    for (final MdRun run in runs) {
+      int from = run.start;
+      while (from < run.end) {
+        while (segment < segments.length && segments[segment].$2 <= from) {
+          segment++;
+        }
+        if (segment < segments.length && segments[segment].$1 <= from) {
+          final int to = run.end < segments[segment].$2
+              ? run.end
+              : segments[segment].$2;
+          out.add(MdRun(from, to, run.flags | segments[segment].$3));
+          from = to;
+        } else {
+          final int to =
+              segment < segments.length && segments[segment].$1 < run.end
+              ? segments[segment].$1
+              : run.end;
+          out.add(MdRun(from, to, run.flags));
+          from = to;
+        }
+      }
+    }
+    return out;
+  }
+
+  static TextRange _lineRange(String text, TextSelection selection) {
     final int start = selection.start.clamp(0, text.length);
     final int end = selection.end.clamp(0, text.length);
     final int lineStart = start == 0
@@ -249,9 +305,55 @@ final class MarkdownTextController extends EditorTextController {
     );
   }
 
+  /// Formatting symbols that can be hidden: the markers of emphasis, inline
+  /// code, links, headings and quotes, and link destinations. Code fences,
+  /// rules, tables and HTML stay visible.
+  static const int _keepVisible =
+      MdFlag.rule | MdFlag.codeBlock | MdFlag.tablePipe | MdFlag.html;
+
+  /// The lines the selection touches. Their symbols are shown so the text can
+  /// be edited, and every other line shows only the formatted result. A table
+  /// the selection touches is revealed whole, because a grid cannot be edited
+  /// one line at a time.
   @override
-  TextStyle? hiddenStyle(MdRun run, TextRange revealed) {
+  TextRange revealedRange(String text, TextSelection selection) {
+    if (!_styled || !selection.isValid) return TextRange.empty;
+    TextRange range = _lineRange(text, selection);
+    for (final MdTable table in _tablesFor(text)) {
+      if (range.start <= table.end && range.end >= table.start) {
+        range = TextRange(
+          start: range.start < table.start ? range.start : table.start,
+          end: range.end > table.end ? range.end : table.end,
+        );
+      }
+    }
+    return range;
+  }
+
+  @override
+  TextStyle? hiddenStyle(MdRun run, TextRange revealed, TextStyle base) {
     final int flags = run.flags;
+    if (flags & MdFlag.tableLine != 0) {
+      if (revealed.isValid &&
+          run.start <= revealed.end &&
+          run.end > revealed.start) {
+        return null;
+      }
+      // The grid is drawn over these lines by the table overlay, so the
+      // source keeps its characters but gives up its look: transparent and
+      // tiny, so a long row never wraps into extra lines. The text field
+      // forces every line to the height of one editor line, which is what
+      // lets the overlay line up with them.
+      return const TextStyle(
+        fontSize: 1,
+        color: Colors.transparent,
+        fontWeight: FontWeight.normal,
+        fontStyle: FontStyle.normal,
+        decoration: TextDecoration.none,
+        letterSpacing: 0,
+        backgroundColor: Colors.transparent,
+      );
+    }
     final bool symbol = flags & (MdFlag.marker | MdFlag.url) != 0;
     if (!symbol || flags & _keepVisible != 0) return null;
     // A run on a revealed line is drawn in full. A caret at the very end of

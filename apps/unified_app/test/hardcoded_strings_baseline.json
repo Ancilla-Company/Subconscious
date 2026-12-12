@@ -1,0 +1,14 @@
+{
+  "_total": 22,
+  "lib/features/agents/presentation/agent_panel.dart": 2,
+  "lib/features/android_automation/android_tool_definitions.dart": 2,
+  "lib/features/dashboard/controller/dashboard_controller.dart": 1,
+  "lib/features/dashboard/presentation/dashboard_main_panel.dart": 1,
+  "lib/features/dashboard/presentation/views_mobile.dart": 2,
+  "lib/features/dashboard/presentation/window_caption_widgets.dart": 1,
+  "lib/features/dashboard/presentation/window_composition_bar_native.dart": 1,
+  "lib/features/editor/presentation/find_bar.dart": 2,
+  "lib/features/settings/presentation/connections_settings_page.dart": 4,
+  "lib/features/settings/presentation/settings_main_panel.dart": 5,
+  "lib/main.dart": 1
+}

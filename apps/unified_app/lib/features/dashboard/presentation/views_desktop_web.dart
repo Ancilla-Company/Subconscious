@@ -10,6 +10,7 @@ import '../../account/account_controller.dart';
 import '../../chat/engine_llm_provider.dart';
 import '../../chat/presentation/engine_chat_panel.dart';
 import '../../chat/presentation/threads_list.dart';
+import '../../connections/engine_logo.dart';
 import '../../context/presentation/context_panel.dart';
 import '../../settings/controller/settings_controller.dart';
 import '../controller/dashboard_controller.dart';
@@ -192,6 +193,43 @@ final class _DesktopWebDashboardViewState
               maximumContextPanelWidth: maximumContextPanelWidth,
             ),
             onDragEnd: (_) => _resize = null,
+            onKeyboardResize: (double delta) => _resizeByKeyboard(
+              delta: delta,
+              leftIndex: index - 1,
+              rightIndex: index,
+              flexiblePanelIndex: flexiblePanelIndex,
+              panelOrder: panelOrder,
+              chatPanelWidth: chatPanelWidth,
+              contextPanelWidth: contextPanelWidth,
+              maximumChatPanelWidth: maximumChatPanelWidth,
+              maximumContextPanelWidth: maximumContextPanelWidth,
+            ),
+            semanticValue: _dividerWidthText(
+              leftIndex: index - 1,
+              rightIndex: index,
+              flexiblePanelIndex: flexiblePanelIndex,
+              panelOrder: panelOrder,
+              chatPanelWidth: chatPanelWidth,
+              contextPanelWidth: contextPanelWidth,
+            ),
+            semanticIncreasedValue: _dividerWidthText(
+              leftIndex: index - 1,
+              rightIndex: index,
+              flexiblePanelIndex: flexiblePanelIndex,
+              panelOrder: panelOrder,
+              chatPanelWidth: chatPanelWidth,
+              contextPanelWidth: contextPanelWidth,
+              moveBy: AppPanelDivider.keyboardStep,
+            ),
+            semanticDecreasedValue: _dividerWidthText(
+              leftIndex: index - 1,
+              rightIndex: index,
+              flexiblePanelIndex: flexiblePanelIndex,
+              panelOrder: panelOrder,
+              chatPanelWidth: chatPanelWidth,
+              contextPanelWidth: contextPanelWidth,
+              moveBy: -AppPanelDivider.keyboardStep,
+            ),
           ),
         _buildPanel(
           panelOrder[index],
@@ -238,7 +276,10 @@ final class _DesktopWebDashboardViewState
                                 colors.onSurface,
                                 BlendMode.srcIn,
                               ),
-                              semanticsLabel: 'Subconscious logo',
+                              semanticsLabel: context.tr(
+                                'dashboard.caption.logo',
+                                'Subconscious logo',
+                              ),
                             ),
                           )
                         : Row(
@@ -299,7 +340,10 @@ final class _DesktopWebDashboardViewState
                     : widget.controller.chatError ??
                           (provider == null
                               ? widget.controller.error ??
-                                    'Select a workspace to start chatting.'
+                                    context.tr(
+                                      'dashboard.chat.selectWorkspace',
+                                      'Select a workspace to start chatting.',
+                                    )
                               : null),
                 workspace: widget.controller.threadsWorkspace,
                 activeFile: widget.controller.activeFileReference == null
@@ -315,6 +359,7 @@ final class _DesktopWebDashboardViewState
                     widget.controller.materializeThreadDraft,
                 onUpdateThreadDraft: widget.controller.updateThreadDraft,
                 onRefreshActiveFile: widget.controller.refreshOpenFile,
+                onShowToolChanges: widget.controller.showToolCallChanges,
                 siteAccessOrigin: widget.controller.pendingSiteAccessOrigin,
                 onAllowSiteAccess: () =>
                     unawaited(widget.controller.allowSiteAccess()),
@@ -335,6 +380,24 @@ final class _DesktopWebDashboardViewState
                 oauthError: widget.controller.oauthError == null
                     ? null
                     : describeChatError(widget.controller.oauthError!),
+                credential: widget.controller.pendingCredential,
+                credentialLogo: engineLogoImage(
+                  widget.controller.repository?.rest,
+                  widget.controller.pendingCredential?.logoUrl,
+                ),
+                isSubmittingCredential: widget.controller.isSubmittingCredential,
+                onCredentialSubmit: (String secret, String? username) =>
+                    unawaited(
+                      widget.controller.submitCredential(
+                        secret,
+                        username: username,
+                      ),
+                    ),
+                onCredentialCancel: () =>
+                    unawaited(widget.controller.cancelCredential()),
+                credentialError: widget.controller.credentialError == null
+                    ? null
+                    : describeChatError(widget.controller.credentialError!),
                 onUpdateThread:
                     ({
                       required ThreadInfo thread,
@@ -436,6 +499,103 @@ final class _DesktopWebDashboardViewState
           ? chatPanelWidth
           : contextPanelWidth,
     );
+  }
+
+  /// Width of the panel a divider resizes, or null when it resizes the
+  /// flexible main panel (which cannot be set directly).
+  double? _resizedPanelWidth({
+    required int leftIndex,
+    required int rightIndex,
+    required int flexiblePanelIndex,
+    required List<DashboardPanel> panelOrder,
+    required double chatPanelWidth,
+    required double contextPanelWidth,
+  }) {
+    final DashboardPanel panel = _panelForDivider(
+      leftIndex: leftIndex,
+      rightIndex: rightIndex,
+      flexiblePanelIndex: flexiblePanelIndex,
+      panelOrder: panelOrder,
+    );
+    return switch (panel) {
+      DashboardPanel.chat => chatPanelWidth,
+      DashboardPanel.context => contextPanelWidth,
+      DashboardPanel.main => null,
+    };
+  }
+
+  /// The resized panel's width as screen-reader text, after the divider moves
+  /// [moveBy] pixels right. Null when the divider resizes the flexible panel.
+  String? _dividerWidthText({
+    required int leftIndex,
+    required int rightIndex,
+    required int flexiblePanelIndex,
+    required List<DashboardPanel> panelOrder,
+    required double chatPanelWidth,
+    required double contextPanelWidth,
+    double moveBy = 0,
+  }) {
+    final double? width = _resizedPanelWidth(
+      leftIndex: leftIndex,
+      rightIndex: rightIndex,
+      flexiblePanelIndex: flexiblePanelIndex,
+      panelOrder: panelOrder,
+      chatPanelWidth: chatPanelWidth,
+      contextPanelWidth: contextPanelWidth,
+    );
+    if (width == null) return null;
+    final DashboardPanel panel = _panelForDivider(
+      leftIndex: leftIndex,
+      rightIndex: rightIndex,
+      flexiblePanelIndex: flexiblePanelIndex,
+      panelOrder: panelOrder,
+    );
+    final bool isLeftPanel = panel == panelOrder[leftIndex];
+    final double moved = width + (isLeftPanel ? moveBy : -moveBy);
+    return context.tr(
+      'dashboard.divider.pixels',
+      '{n} pixels',
+      args: <String, Object?>{'n': moved.round()},
+    );
+  }
+
+  /// Keyboard / assistive-technology resize: [delta] is how far the divider
+  /// moves (negative = left). Persists through the same layout state as drag.
+  void _resizeByKeyboard({
+    required double delta,
+    required int leftIndex,
+    required int rightIndex,
+    required int flexiblePanelIndex,
+    required List<DashboardPanel> panelOrder,
+    required double chatPanelWidth,
+    required double contextPanelWidth,
+    required double maximumChatPanelWidth,
+    required double maximumContextPanelWidth,
+  }) {
+    final DashboardPanel panel = _panelForDivider(
+      leftIndex: leftIndex,
+      rightIndex: rightIndex,
+      flexiblePanelIndex: flexiblePanelIndex,
+      panelOrder: panelOrder,
+    );
+    final bool isLeftPanel = panel == panelOrder[leftIndex];
+    final double change = isLeftPanel ? delta : -delta;
+    switch (panel) {
+      case DashboardPanel.chat:
+        widget.controller.updateLayoutState(
+          chatPanelWidth: (chatPanelWidth + change)
+              .clamp(_minimumChatPanelWidth, maximumChatPanelWidth)
+              .toDouble(),
+        );
+      case DashboardPanel.context:
+        widget.controller.updateLayoutState(
+          contextPanelWidth: (contextPanelWidth + change)
+              .clamp(_minimumContextPanelWidth, maximumContextPanelWidth)
+              .toDouble(),
+        );
+      case DashboardPanel.main:
+        break;
+    }
   }
 
   /// Sets the width from the pointer's distance since the drag began, not
@@ -541,21 +701,21 @@ final class _Sidebar extends StatelessWidget {
           _button(
             icon: FluentIcons.apps_24_regular,
             selectedIcon: FluentIcons.apps_24_filled,
-            tooltip: 'Workspaces',
+            tooltip: context.tr('nav.workspaces', 'Workspaces'),
             selected: selectedPanel == DashboardSection.workspaces,
             onPressed: () => onPanelSelected(DashboardSection.workspaces),
           ),
           _button(
             icon: FluentIcons.bot_24_regular,
             selectedIcon: FluentIcons.bot_24_filled,
-            tooltip: 'Agents',
+            tooltip: context.tr('nav.agents', 'Agents'),
             selected: selectedPanel == DashboardSection.agents,
             onPressed: () => onPanelSelected(DashboardSection.agents),
           ),
           _button(
             icon: FluentIcons.document_copy_24_regular,
             selectedIcon: FluentIcons.document_copy_24_filled,
-            tooltip: 'Files',
+            tooltip: context.tr('nav.files', 'Files'),
             selected: selectedPanel == DashboardSection.files,
             onPressed: () => onPanelSelected(DashboardSection.files),
           ),
@@ -587,7 +747,7 @@ final class _Sidebar extends StatelessWidget {
           _button(
             icon: FluentIcons.settings_24_regular,
             selectedIcon: FluentIcons.settings_24_filled,
-            tooltip: 'Settings',
+            tooltip: context.tr('nav.settings', 'Settings'),
             selected:
                 selectedPanel == DashboardSection.settings &&
                 !accountShortcutSelected,

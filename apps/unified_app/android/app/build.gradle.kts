@@ -42,3 +42,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // JVM unit tests of the plain-Kotlin automation logic (src/test/kotlin).
+    testImplementation("junit:junit:4.13.2")
+}

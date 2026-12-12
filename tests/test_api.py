@@ -89,17 +89,46 @@ class FakeRag:
     def __init__(self):
         self.error = None
         self.search_call = None
+        self.calls = {}
+
+    def _check(self):
+        if self.error:
+            raise self.error
 
     async def index(self, session, workspace_uuid):
-        if self.error:
-            raise self.error
-        return {"roots": [{"rootIndex": 0, "indexed": 2}]}
+        self._check()
+        return {"roots": [{"rootIndex": 0, "discovered": 2}]}
 
-    async def search(self, session, workspace_uuid, query, mode, limit):
-        if self.error:
-            raise self.error
+    async def index_root(self, session, workspace_uuid, root_index):
+        self._check()
+        self.calls["index_root"] = (workspace_uuid, root_index)
+        return {"rootIndex": root_index, "discovered": 1}
+
+    async def search(self, session, workspace_uuid, query, mode, limit, **filters):
+        self._check()
         self.search_call = (workspace_uuid, query, mode, limit)
+        self.calls["search_filters"] = filters
         return [{"path": "notes.txt", "score": 0.75}]
+
+    async def graph(self, session, workspace_uuid, query, **options):
+        self._check()
+        self.calls["graph"] = (workspace_uuid, query, options)
+        return [{"node_id": "fs:notes.txt", "score": 1.0}]
+
+    async def tree(self, session, workspace_uuid, root_index, directory="", **options):
+        self._check()
+        self.calls["tree"] = (workspace_uuid, root_index, directory, options)
+        return [{"path": "notes.txt", "rootIndex": root_index}]
+
+    async def index_files(self, session, workspace_uuid, root_index, paths):
+        self._check()
+        self.calls["index_files"] = (workspace_uuid, root_index, paths)
+        return [{"rootIndex": root_index, "path": path, "state": "indexed"} for path in paths]
+
+    async def inspect_file(self, session, workspace_uuid, root_index, path, **options):
+        self._check()
+        self.calls["inspect"] = (workspace_uuid, root_index, path, options)
+        return {"rootIndex": root_index, "path": path, "content": "text", "truncated": False}
 
 
 class FakeBuiltinTools:
@@ -264,6 +293,60 @@ def test_authenticated_workspace_thread_and_message_crud_and_validation(tmp_path
             assert (await client.delete(
                 f"/api/v1/workspaces/{workspace_id}", headers=auth()
             )).status_code == 404
+    run(scenario())
+
+
+def test_messages_page_backwards_and_search_the_whole_thread(tmp_path):
+    async def scenario():
+        async with api_client(tmp_path) as (client, _):
+            workspace = (await client.post("/api/v1/workspaces", headers=auth(), json={"name": "W"})).json()
+            thread = (await client.post("/api/v1/threads", headers=auth(), json={
+                "workspaceUuid": workspace["uuid"], "title": "T"})).json()
+            base = f"/api/v1/threads/{thread['uuid']}/messages"
+            for index in range(6):
+                await client.post("/api/v1/messages", headers=auth(), json={
+                    "threadUuid": thread["uuid"], "role": "user", "content": f"Needle_{index} 100%"})
+            full = [m["uuid"] for m in (await client.get(base, headers=auth())).json()]
+            assert len(full) == 6
+
+            def ids(response):
+                return [m["uuid"] for m in response.json()]
+
+            assert ids(await client.get(f"{base}?limit=2", headers=auth())) == full[-2:]
+            assert ids(await client.get(f"{base}?limit=2&before={full[-2]}", headers=auth())) == full[2:4]
+            assert ids(await client.get(f"{base}?limit=9&before={full[2]}", headers=auth())) == full[:2]
+            assert ids(await client.get(f"{base}?before={full[0]}", headers=auth())) == []
+            assert ids(await client.get(f"{base}?around={full[3]}", headers=auth())) == full
+            assert ids(await client.get(f"{base}?limit=2&before=missing", headers=auth())) == []
+
+            hits = (await client.get(f"{base}/search?q=needle_4", headers=auth())).json()
+            assert [h["content"] for h in hits] == ["Needle_4 100%"]
+            assert len((await client.get(f"{base}/search?q=Needle", headers=auth())).json()) == 6
+            assert (await client.get(f"{base}/search?q=%25", headers=auth())).json() != []
+            assert (await client.get(f"{base}/search?q=_x", headers=auth())).json() == []
+            assert (await client.get(f"{base}/search?q=", headers=auth())).json() == []
+    run(scenario())
+
+
+def test_tool_retry_limit_setting_is_validated_and_read_by_the_engine(tmp_path):
+    from subconscious_engine.services.settings import read_tool_retry_limit
+
+    async def scenario():
+        async with api_client(tmp_path) as (client, app):
+            database = app.state.database
+            assert await read_tool_retry_limit(database) == 3  # default
+            for bad in ("-1", "11", "three", " "):
+                response = await client.put("/api/v1/settings", headers=auth(),
+                                            json=[{"key": "tool_retry_limit", "value": bad}])
+                assert response.status_code == 400, bad
+            saved = await client.put("/api/v1/settings", headers=auth(),
+                                     json=[{"key": "tool_retry_limit", "value": "5"}])
+            assert saved.status_code == 200
+            assert await read_tool_retry_limit(database) == 5
+            # Only the engine-wide row counts; a client-scoped one is not the engine's setting.
+            await client.put("/api/v1/settings", headers=auth(), json=[
+                {"key": "tool_retry_limit", "value": "1", "client": "desktop"}])
+            assert await read_tool_retry_limit(database) == 5
     run(scenario())
 
 
@@ -510,7 +593,7 @@ def test_rag_routes_validate_payload_forward_arguments_and_map_service_errors(tm
             indexed = await client.post(
                 "/api/v1/workspaces/ws/rag/index", headers=auth()
             )
-            assert indexed.json() == {"roots": [{"rootIndex": 0, "indexed": 2}]}
+            assert indexed.json() == {"roots": [{"rootIndex": 0, "discovered": 2}]}
             assert (await client.post(
                 "/api/v1/workspaces/ws/rag/search", headers=auth(),
                 json={"query": "", "limit": 0},
@@ -521,6 +604,64 @@ def test_rag_routes_validate_payload_forward_arguments_and_map_service_errors(tm
             )
             assert result.json() == [{"path": "notes.txt", "score": 0.75}]
             assert rag.search_call == ("ws", "needle", "keyword", 3)
+            assert rag.calls["search_filters"] == {
+                "root_index": None, "directory": None, "extensions": None,
+                "include_unindexed": True}
+            default_mode = await client.post(
+                "/api/v1/workspaces/ws/rag/search", headers=auth(),
+                json={"query": "needle", "rootIndex": 1, "directory": "a/b",
+                      "extensions": [".md"], "includeUnindexed": False},
+            )
+            assert default_mode.status_code == 200
+            assert rag.search_call == ("ws", "needle", "bm25", 8)
+            assert rag.calls["search_filters"] == {
+                "root_index": 1, "directory": "a/b", "extensions": [".md"],
+                "include_unindexed": False}
+
+            # Graph, tree, on-demand indexing and inspect forward their arguments.
+            graph = await client.post(
+                "/api/v1/workspaces/ws/rag/graph", headers=auth(),
+                json={"query": "notes", "directory": "a", "depth": 3, "limit": 5})
+            assert graph.json() == [{"node_id": "fs:notes.txt", "score": 1.0}]
+            assert rag.calls["graph"][2] == {
+                "root_index": None, "directory": "a", "depth": 3, "limit": 5}
+            tree = await client.get(
+                "/api/v1/workspaces/ws/rag/tree?rootIndex=2&path=docs&limit=7", headers=auth())
+            assert tree.json() == [{"path": "notes.txt", "rootIndex": 2}]
+            assert rag.calls["tree"] == ("ws", 2, "docs", {"limit": 7})
+            for query in ("rootIndex=x", "limit=0", "rootIndex=-1"):
+                assert (await client.get(
+                    f"/api/v1/workspaces/ws/rag/tree?{query}", headers=auth())).status_code == 400
+            files = await client.post(
+                "/api/v1/workspaces/ws/rag/index/files", headers=auth(),
+                json={"rootIndex": 0, "paths": ["a.md", "b.md"]})
+            assert files.json() == {"files": [
+                {"rootIndex": 0, "path": "a.md", "state": "indexed"},
+                {"rootIndex": 0, "path": "b.md", "state": "indexed"}]}
+            for body in ({"rootIndex": 0, "paths": []}, {"paths": ["a"]},
+                         {"rootIndex": 0, "paths": ["x"] * 51}):
+                assert (await client.post(
+                    "/api/v1/workspaces/ws/rag/index/files", headers=auth(), json=body
+                )).status_code == 400
+            inspected = await client.post(
+                "/api/v1/workspaces/ws/rag/inspect", headers=auth(),
+                json={"rootIndex": 0, "path": "a.md", "offset": 3, "maxChars": 10})
+            assert inspected.json()["content"] == "text"
+            assert rag.calls["inspect"] == ("ws", 0, "a.md", {"offset": 3, "max_chars": 10})
+            assert (await client.post(
+                "/api/v1/workspaces/ws/rag/inspect", headers=auth(),
+                json={"rootIndex": 0, "path": ""})).status_code == 400
+            assert (await client.post(
+                "/api/v1/workspaces/ws/rag/roots/3/index", headers=auth())).json() == {
+                    "rootIndex": 3, "discovered": 1}
+            assert (await client.post(
+                "/api/v1/workspaces/ws/rag/roots/x/index", headers=auth())).status_code == 400
+
+            rag.error = RagServiceError(403, "The requested path is not available in this scope.")
+            denied = await client.post(
+                "/api/v1/workspaces/ws/rag/inspect", headers=auth(),
+                json={"rootIndex": 0, "path": "secret/a.md"})
+            assert denied.status_code == 403
             rag.error = RagServiceError(409, "index is busy")
             failed = await client.post(
                 "/api/v1/workspaces/ws/rag/index", headers=auth()

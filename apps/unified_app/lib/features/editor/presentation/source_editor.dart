@@ -1,16 +1,29 @@
+import 'dart:async';
+import 'dart:ui' as ui show BoxHeightStyle;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import '../controller/editor_document_store.dart';
 import '../controller/editor_tab.dart';
+import 'code_commands.dart';
+import 'cursor_announcer.dart';
+import 'editor_dictation.dart';
 import 'editor_fonts.dart';
+import 'editor_overlay.dart';
+import 'editor_scrolling.dart';
 import 'editor_text_controller.dart';
+import 'editor_toolbar.dart';
 import 'find_bar.dart';
 import 'find_model.dart';
+import 'go_to_line_dialog.dart';
+import 'indent_style.dart';
 import 'markdown/markdown_commands.dart';
 import 'markdown/markdown_preview.dart';
 import 'markdown/markdown_ribbon.dart';
+import 'markdown/markdown_table_overlay.dart';
+import 'text_ribbon.dart';
 
 /// Finds the state of the text field inside [context], to reach the scroll
 /// helpers that a text field does not expose directly.
@@ -44,11 +57,30 @@ final class SourceEditor extends StatefulWidget {
     this.viewMode = MarkdownViewMode.edit,
     this.onViewModeChanged,
     this.autofocus = false,
+    this.trailing = const <Widget>[],
+    this.insertion,
+    this.wrap = true,
+    this.onWrapChanged,
+    this.notices = const <Widget>[],
     super.key,
   });
 
+  /// Notices floating over the top of the text, below the toolbar.
+  final List<Widget> notices;
+
+  /// Whether long lines of a plain text file wrap. Markdown always wraps.
+  final bool wrap;
+  final ValueChanged<bool>? onWrapChanged;
+
   final EditorDocumentStore store;
   final TextTab tab;
+
+  /// Tools pinned to the right of the toolbar (dictation, save). With none
+  /// and no markdown ribbon there is no toolbar at all.
+  final List<Widget> trailing;
+
+  /// Receives the editor's insert-at-caret, for dictation.
+  final EditorInsertion? insertion;
 
   /// Whether this is a markdown file, which adds the ribbon, live styling,
   /// list continuation and the preview.
@@ -62,6 +94,10 @@ final class SourceEditor extends StatefulWidget {
 }
 
 final class _SourceEditorState extends State<SourceEditor> {
+  /// The field's padding. No padding on the right, so the field runs to the
+  /// panel edge; the top and bottom scroll with the text.
+  static const EdgeInsets _fieldPadding = EdgeInsets.fromLTRB(20, 16, 0, 16);
+
   late final EditorTextController _controller;
   late final ScrollController _scroll;
   late final List<TextInputFormatter> _formatters;
@@ -69,15 +105,27 @@ final class _SourceEditorState extends State<SourceEditor> {
   final FocusNode _findFocus = FocusNode(debugLabel: 'editor find');
   final FindModel _find = FindModel();
   final GlobalKey _fieldKey = GlobalKey();
+  final ScrollController _horizontal = ScrollController();
   String _lastText = '';
+  String _longestLine = '';
+  final CursorAnnouncer _caret = CursorAnnouncer();
 
   TextTab get _tab => widget.tab;
+
+  void _announcePosition() => _caret.announceNow(
+    context,
+    _controller.text,
+    _controller.selection.isValid ? _controller.selection.extentOffset : 0,
+  );
 
   @override
   void initState() {
     super.initState();
     final TextTab tab = widget.tab;
     _lastText = tab.text;
+    if (!widget.markdown && !widget.wrap) {
+      _longestLine = CodeCommands.longestLine(tab.text);
+    }
     final bool rawBreaks = !tab.crlf && tab.text.contains('\r');
     _formatters = <TextInputFormatter>[
       if (!rawBreaks) const NormalizeNewlinesFormatter(),
@@ -93,10 +141,13 @@ final class _SourceEditorState extends State<SourceEditor> {
         extentOffset: tab.selection.extentOffset.clamp(0, length),
       );
     }
-    _scroll = ScrollController(initialScrollOffset: tab.scrollOffset)
-      ..addListener(_rememberScroll);
+    _scroll = PaddedViewportScrollController(
+      padding: _fieldPadding.vertical,
+      initialScrollOffset: tab.scrollOffset,
+    )..addListener(_rememberScroll);
     _controller.addListener(_onControllerChanged);
     _find.addListener(_onFindChanged);
+    widget.insertion?.attach(this, _insertDictated);
     if (tab.scrollOffset == 0 &&
         tab.selection.isValid &&
         tab.selection.start > 0) {
@@ -108,7 +159,17 @@ final class _SourceEditorState extends State<SourceEditor> {
   }
 
   @override
+  void didUpdateWidget(covariant SourceEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.wrap != widget.wrap && !widget.wrap && !widget.markdown) {
+      // The longest line is only followed while lines do not wrap.
+      _longestLine = CodeCommands.longestLine(_controller.text);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.insertion?.detach(this);
     _find.removeListener(_onFindChanged);
     _controller.removeListener(_onControllerChanged);
     _scroll.removeListener(_rememberScroll);
@@ -116,6 +177,8 @@ final class _SourceEditorState extends State<SourceEditor> {
     _find.dispose();
     _controller.dispose();
     _scroll.dispose();
+    _horizontal.dispose();
+    _caret.dispose();
     _focus.dispose();
     _findFocus.dispose();
     super.dispose();
@@ -129,8 +192,15 @@ final class _SourceEditorState extends State<SourceEditor> {
     final String text = _controller.text;
     final TextSelection selection = _controller.selection;
     widget.store.edited(_tab, text, selection);
+    if (selection.isValid && _focus.hasFocus) {
+      _caret.caretMoved(context, text, selection.extentOffset);
+    }
     if (identical(text, _lastText) || text == _lastText) return;
     _lastText = text;
+    if (!widget.markdown && !widget.wrap) {
+      final String longest = CodeCommands.longestLine(text);
+      if (longest != _longestLine) setState(() => _longestLine = longest);
+    }
     final EditorTextController controller = _controller;
     if (controller is MarkdownTextController) {
       controller.styled = !_tab.isLarge;
@@ -157,6 +227,9 @@ final class _SourceEditorState extends State<SourceEditor> {
     _focus.requestFocus();
   }
 
+  void _insertDictated(String text) =>
+      _apply(insertDictatedText(_controller.value, text));
+
   void _inline(InlineMark mark) =>
       _apply(MarkdownCommands.toggleInline(_controller.value, mark));
 
@@ -171,11 +244,66 @@ final class _SourceEditorState extends State<SourceEditor> {
 
   void _link() => _apply(MarkdownCommands.insertLink(_controller.value));
 
+  // Line commands of a plain text file, the same keys as in the code editor.
+
+  void _reveal0() {
+    final TextSelection selection = _controller.selection;
+    if (selection.isValid) _reveal(selection.extentOffset);
+  }
+
+  void _edit(TextEditingValue? edit) {
+    if (edit == null) return;
+    _apply(edit);
+    _reveal0();
+  }
+
+  void _move({required bool up}) =>
+      _edit(CodeCommands.moveLines(_controller.value, up: up));
+
+  void _copyLines({required bool up}) =>
+      _edit(CodeCommands.copyLines(_controller.value, up: up));
+
+  void _deleteLines() => _edit(CodeCommands.deleteLines(_controller.value));
+
+  void _insertLine({required bool above}) => _edit(
+    CodeCommands.insertLine(
+      _controller.value,
+      above: above,
+      indent: _plainIndent,
+      indentAfterColon: false,
+      smartIndent: false,
+    ),
+  );
+
+  void _selectLine() => _edit(CodeCommands.selectLine(_controller.value));
+
+  /// What Enter copies in plain text: the indentation of the line, nothing
+  /// more (no extra level after a bracket).
+  static const IndentStyle _plainIndent = IndentStyle(useTabs: false, width: 4);
+
+  Future<void> _goToLine() async {
+    final int? offset = await askLineOffset(
+      context,
+      text: _controller.text,
+      caret: _controller.selection.isValid
+          ? _controller.selection.extentOffset
+          : 0,
+    );
+    if (offset == null || !mounted) return;
+    _controller.selection = TextSelection.collapsed(offset: offset);
+    _focus.requestFocus();
+    _reveal(offset);
+  }
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    if (event.logicalKey != LogicalKeyboardKey.tab) {
+    final bool enter =
+        !widget.markdown &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter);
+    if (event.logicalKey != LogicalKeyboardKey.tab && !enter) {
       return KeyEventResult.ignored;
     }
     final HardwareKeyboard keyboard = HardwareKeyboard.instance;
@@ -187,6 +315,18 @@ final class _SourceEditorState extends State<SourceEditor> {
     final TextEditingValue value = _controller.value;
     if (value.composing.isValid && !value.composing.isCollapsed) {
       return KeyEventResult.ignored;
+    }
+    if (enter) {
+      _apply(
+        CodeCommands.enter(
+          value,
+          indent: _plainIndent,
+          indentAfterColon: false,
+          smartIndent: false,
+        ),
+      );
+      _reveal0();
+      return KeyEventResult.handled;
     }
     final bool outdent = keyboard.isShiftPressed;
     final TextEditingValue? result = widget.markdown
@@ -315,8 +455,36 @@ final class _SourceEditorState extends State<SourceEditor> {
             )
           : mod(LogicalKeyboardKey.keyH)): () =>
           _openFind(replace: true),
+      // Say "Line X, column Y of N lines" (Ctrl+Shift+G, Cmd+Shift+G).
+      mod(LogicalKeyboardKey.keyG, shift: true): _announcePosition,
       const SingleActivator(LogicalKeyboardKey.f3): _findNext,
       const SingleActivator(LogicalKeyboardKey.f3, shift: true): _findPrevious,
+      if (!widget.markdown) ...<ShortcutActivator, VoidCallback>{
+        mod(LogicalKeyboardKey.keyG): () => unawaited(_goToLine()),
+        const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () =>
+            _move(up: true),
+        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () =>
+            _move(up: false),
+        const SingleActivator(
+          LogicalKeyboardKey.arrowUp,
+          alt: true,
+          shift: true,
+        ): () =>
+            _copyLines(up: true),
+        const SingleActivator(
+          LogicalKeyboardKey.arrowDown,
+          alt: true,
+          shift: true,
+        ): () =>
+            _copyLines(up: false),
+        mod(LogicalKeyboardKey.keyK, shift: true): _deleteLines,
+        mod(LogicalKeyboardKey.enter): () => _insertLine(above: false),
+        mod(LogicalKeyboardKey.enter, shift: true): () =>
+            _insertLine(above: true),
+        mod(LogicalKeyboardKey.keyL): _selectLine,
+        const SingleActivator(LogicalKeyboardKey.keyZ, alt: true): () =>
+            widget.onWrapChanged?.call(!widget.wrap),
+      },
       if (widget.markdown) ...<ShortcutActivator, VoidCallback>{
         mod(LogicalKeyboardKey.keyB): () => _inline(InlineMark.bold),
         mod(LogicalKeyboardKey.keyI): () => _inline(InlineMark.italic),
@@ -363,43 +531,143 @@ final class _SourceEditorState extends State<SourceEditor> {
   }
 
   Widget _field(ThemeData theme) {
+    // ONE scrollbar, from the top of the editor to the bottom of the window,
+    // and the top and bottom padding scrolls with the text.
+    //
+    // A TextField's contentPadding sits outside its own scroll viewport, so on
+    // its own the 16 px at the bottom never scrolls and the field's scrollbar
+    // stops short of the window's edge. So:
+    // * the field does not clip to its viewport (clipBehavior: none): lines
+    //   scroll on through the padding to the edge, and the ClipRect here
+    //   stops them at the editor's bounds;
+    // * the field's own scrollbar is turned off (NoScrollbarBehavior) and this
+    //   one Scrollbar, on the same controller, covers the editor;
+    // * a Scrollbar's track is as long as the scroll viewport, not the widget,
+    //   so the controller counts the padding into the viewport
+    //   (PaddedViewportScrollController) and the track reaches the bottom.
+    // Never add a second Scrollbar or a scroll view around this field: that is
+    // the double scrollbar. See editor_scrolling.dart.
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: _onKey,
-      // TextField's multiline EditableText owns this scrollable and provides
-      // the platform scrollbar. Do not wrap it in another Scrollbar: the
-      // framework intentionally enables its own bar for multiline fields.
-      child: TextField(
-        key: _fieldKey,
-        controller: _controller,
-        focusNode: _focus,
-        scrollController: _scroll,
-        autofocus: widget.autofocus,
-        contextMenuBuilder: appTextSelectionContextMenuBuilder,
-        maxLines: null,
-        expands: true,
-        textAlignVertical: TextAlignVertical.top,
-        keyboardType: TextInputType.multiline,
-        style: _textStyle(theme),
-        cursorColor: theme.colorScheme.primary,
-        inputFormatters: _formatters,
-        autocorrect: false,
-        enableSuggestions: false,
-        smartDashesType: SmartDashesType.disabled,
-        smartQuotesType: SmartQuotesType.disabled,
-        decoration: const InputDecoration(
-          isCollapsed: true,
-          filled: false,
-          border: InputBorder.none,
-          enabledBorder: InputBorder.none,
-          focusedBorder: InputBorder.none,
-          disabledBorder: InputBorder.none,
-          errorBorder: InputBorder.none,
-          focusedErrorBorder: InputBorder.none,
-          // No padding on the right, so the field runs to the panel edge.
-          contentPadding: EdgeInsets.fromLTRB(20, 16, 0, 16),
+      child: Semantics(
+        container: true,
+        label: widget.markdown
+            ? context.tr(
+                'editor.markdown.label',
+                'Markdown editor, {name}',
+                args: <String, Object?>{'name': _tab.name},
+              )
+            : context.tr(
+                'editor.text.label',
+                'Text editor, {name}',
+                args: <String, Object?>{'name': _tab.name},
+              ),
+        child: ClipRect(
+        child: Scrollbar(
+          key: const ValueKey<String>('source-editor-scrollbar'),
+          controller: _scroll,
+          // Inside the sideways scroll of an unwrapped file the text's own
+          // scroll is one level down, so any vertical scroll counts.
+          notificationPredicate: (ScrollNotification n) =>
+              n.metrics.axis == Axis.vertical,
+          // A multiline field always asks for its own bar; this behaviour
+          // draws none, so the bar above is the only one.
+          child: ScrollConfiguration(
+            behavior: const NoScrollbarBehavior(),
+            child: _editorArea(theme),
+          ),
         ),
+        ),
+      ),
+    );
+  }
+
+  /// The text field, wrapped to the editor's width, or (plain text with word
+  /// wrap off) in a sideways scroll sized by its longest line.
+  Widget _editorArea(ThemeData theme) {
+    final Widget field = _textField(theme);
+    if (widget.markdown || widget.wrap) return field;
+    final TextStyle style = _textStyle(theme);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) => Scrollbar(
+        controller: _horizontal,
+        notificationPredicate: (ScrollNotification n) =>
+            n.metrics.axis == Axis.horizontal,
+        child: SingleChildScrollView(
+          controller: _horizontal,
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            // The longest line sets the width: an invisible, zero-height
+            // copy of it, as the code editor does.
+            child: IntrinsicWidth(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 0),
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        left: _fieldPadding.left,
+                        right: 24,
+                      ),
+                      child: Text(
+                        _longestLine,
+                        style: style,
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
+                    ),
+                  ),
+                  Expanded(child: field),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _textField(ThemeData theme) {
+    return TextField(
+      key: _fieldKey,
+      controller: _controller,
+      focusNode: _focus,
+      scrollController: _scroll,
+      clipBehavior: Clip.none,
+      autofocus: widget.autofocus,
+      contextMenuBuilder: appTextSelectionContextMenuBuilder,
+      maxLines: null,
+      // Selection boxes span the whole line, which also lets the table
+      // overlay read where each line of a table starts and ends.
+      selectionHeightStyle: ui.BoxHeightStyle.max,
+      expands: true,
+      textAlignVertical: TextAlignVertical.top,
+      keyboardType: TextInputType.multiline,
+      style: _textStyle(theme),
+      cursorColor: theme.colorScheme.primary,
+      inputFormatters: _formatters,
+      autocorrect: false,
+      enableSuggestions: false,
+      smartDashesType: SmartDashesType.disabled,
+      smartQuotesType: SmartQuotesType.disabled,
+      decoration: const InputDecoration(
+        isCollapsed: true,
+        filled: false,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        disabledBorder: InputBorder.none,
+        errorBorder: InputBorder.none,
+        focusedErrorBorder: InputBorder.none,
+        contentPadding: _fieldPadding,
+        // The form theme is compact, and a compact field takes 8 px off its
+        // padding; the scroll controller counts exactly _fieldPadding into
+        // the viewport, so the field keeps standard density.
+        visualDensity: VisualDensity.standard,
       ),
     );
   }
@@ -422,21 +690,20 @@ final class _SourceEditorState extends State<SourceEditor> {
     final Widget pane = Stack(
       children: <Widget>[
         Positioned.fill(child: _field(theme)),
-        if (_find.visible)
-          Positioned(
-            top: 8,
-            right: 20,
-            child: EditorFindBar(
-              model: _find,
-              queryFocus: _findFocus,
-              textProvider: () => _controller.text,
-              anchorProvider: () => _controller.selection.isValid
-                  ? _controller.selection.start
-                  : 0,
-              onJump: _jump,
-              onReplace: _replaceCurrent,
-              onReplaceAll: _replaceAll,
-              onClose: _closeFind,
+        if (_controller case final MarkdownTextController markdown)
+          Positioned.fill(
+            child: MarkdownTableOverlay(
+              controller: markdown,
+              scroll: _scroll,
+              locateEditable: () =>
+                  findEditableTextState(_fieldKey.currentContext)
+                      ?.renderEditable,
+              onActivate: (int offset) {
+                _controller.selection = TextSelection.collapsed(
+                  offset: offset.clamp(0, _controller.text.length),
+                );
+                _focus.requestFocus();
+              },
             ),
           ),
       ],
@@ -459,7 +726,7 @@ final class _SourceEditorState extends State<SourceEditor> {
         children: <Widget>[
           if (widget.markdown)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              padding: editorToolbarPadding,
               child: SizedBox(
                 width: double.infinity,
                 child: MarkdownRibbon(
@@ -472,10 +739,53 @@ final class _SourceEditorState extends State<SourceEditor> {
                   onCodeBlock: _codeBlock,
                   onLink: _link,
                   onFind: _openFind,
+                  trailing: widget.trailing,
+                ),
+              ),
+            )
+          else
+            Padding(
+              padding: editorToolbarPadding,
+              child: SizedBox(
+                width: double.infinity,
+                child: TextRibbon(
+                  wrap: widget.wrap,
+                  onWrapChanged: (bool value) =>
+                      widget.onWrapChanged?.call(value),
+                  onFind: _openFind,
+                  onGoToLine: () => unawaited(_goToLine()),
+                  onMoveUp: () => _move(up: true),
+                  onMoveDown: () => _move(up: false),
+                  onDuplicate: () => _copyLines(up: false),
+                  onDeleteLine: _deleteLines,
+                  trailing: widget.trailing,
                 ),
               ),
             ),
-          Expanded(child: body),
+          Expanded(
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(child: body),
+                EditorOverlay(
+                  notices: widget.notices,
+                  find: _find.visible
+                      ? EditorFindBar(
+                          model: _find,
+                          queryFocus: _findFocus,
+                          textProvider: () => _controller.text,
+                          anchorProvider: () => _controller.selection.isValid
+                              ? _controller.selection.start
+                              : 0,
+                          onJump: _jump,
+                          onReplace: _replaceCurrent,
+                          onReplaceAll: _replaceAll,
+                          onClose: _closeFind,
+                        )
+                      : null,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

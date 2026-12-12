@@ -75,7 +75,7 @@ final class _ThreadsListState extends State<ThreadsList> {
           child: AppFormTheme(
             child: AppSearchField(
               controller: _search,
-              hintText: 'Search threads',
+              hintText: context.tr('chat.threads.searchHint', 'Search threads'),
               onChanged: (_) => setState(() {}),
             ),
           ),
@@ -95,14 +95,14 @@ final class _ThreadsListState extends State<ThreadsList> {
         142.0,
       );
       return AppPanelHeader(
-        title: 'Threads',
+        title: context.tr('chat.threads.title', 'Threads'),
         horizontalPadding: widget.edgePadding,
         actions: <Widget>[
           if (widget.showWorkspacePicker) ...<Widget>[
-            SizedBox(width: pickerWidth, child: _workspacePicker()),
+            SizedBox(width: pickerWidth, child: _workspacePicker(context)),
           ],
           AppIconButton(
-            tooltip: 'Close threads',
+            tooltip: context.tr('chat.threads.close', 'Close threads'),
             icon: FluentIcons.dismiss_20_regular,
             minTouchTarget: minTouchTarget,
             onPressed: () => controller.setThreadsListVisible(false),
@@ -111,19 +111,26 @@ final class _ThreadsListState extends State<ThreadsList> {
       );
     },
   );
-  Widget _workspacePicker() {
+  Widget _workspacePicker(BuildContext context) {
+    final String allWorkspaces = context.tr(
+      'chat.threads.allWorkspaces',
+      'All workspaces',
+    );
     final String activeUuid = controller.threadsWorkspace?.uuid ?? '';
     return AppPickerButton<String>(
       icon: FluentIcons.folder_20_regular,
-      label: controller.threadsWorkspace?.name ?? 'All workspaces',
-      tooltip: 'Workspace of the threads',
+      label: controller.threadsWorkspace?.name ?? allWorkspaces,
+      tooltip: context.tr(
+        'chat.threads.workspaceTooltip',
+        'Workspace of the threads',
+      ),
       height: minTouchTarget == null || minTouchTarget! < 32
           ? 32
           : minTouchTarget!,
       items: <AppMenuItem<String>>[
         AppMenuItem<String>(
           value: '',
-          label: 'All workspaces',
+          label: allWorkspaces,
           icon: FluentIcons.apps_20_regular,
           selected: activeUuid.isEmpty,
         ),
@@ -166,8 +173,11 @@ final class _ThreadsListState extends State<ThreadsList> {
 
   Widget _body(BuildContext context) {
     if (!controller.isConnected && controller.threads.isEmpty) {
-      return const _Message(
-        'Threads are available when the engine is connected.',
+      return _Message(
+        context.tr(
+          'chat.threads.needsEngine',
+          'Threads are available when the engine is connected.',
+        ),
       );
     }
     if (controller.isLoadingThreads) {
@@ -175,22 +185,28 @@ final class _ThreadsListState extends State<ThreadsList> {
     }
     if (controller.threadsError != null) {
       return _Message(
-        "Couldn't load threads.",
+        context.tr('chat.threads.loadError', "Couldn't load threads."),
         action: OutlinedButton(
           onPressed: () => controller.selectThreadWorkspace(
             controller.threadsWorkspace,
             remember: false,
           ),
-          child: const Text('Retry'),
+          child: Text(context.tr('chat.threads.retry', 'Retry')),
         ),
       );
     }
     if (controller.threads.isEmpty) {
-      return const _Message('No threads yet.');
+      return _Message(context.tr('chat.threads.empty', 'No threads yet.'));
     }
     final List<ThreadInfo> matches = _matches();
     if (matches.isEmpty) {
-      return _Message('No threads match “${_search.text.trim()}”.');
+      return _Message(
+        context.tr(
+          'chat.threads.noMatch',
+          'No threads match “{query}”.',
+          args: <String, Object?>{'query': _search.text.trim()},
+        ),
+      );
     }
     return ListView.separated(
       padding: EdgeInsets.fromLTRB(
@@ -208,7 +224,8 @@ final class _ThreadsListState extends State<ThreadsList> {
           selected: controller.selectedThread?.uuid == thread.uuid,
           title: thread.title?.trim().isNotEmpty ?? false
               ? thread.title!
-              : 'Untitled thread',
+              : context.tr('chat.threads.untitled', 'Untitled thread'),
+
           // In the all-workspaces list each thread says where it belongs.
           subtitle: controller.threadsWorkspace == null
               ? controller.workspaceName(thread.workspaceUuid)

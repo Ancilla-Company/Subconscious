@@ -130,6 +130,9 @@ def test_tray_exposes_status_top_level_actions_and_separate_help_about_menus():
         mode_status,
         status_separator,
         copy_join,
+        stop_control,
+        meeting_action,
+        meeting_controls,
         connected_clients,
         action_separator,
         open_item,
@@ -155,6 +158,43 @@ def test_tray_exposes_status_top_level_actions_and_separate_help_about_menus():
     assert copy_join.text == "Copy Join Command"
     copy_join.action(icon, None)
     copy_text.assert_called_once_with(build_join_command(address, token))
+    # "Stop AI control" is only shown while something is driving this computer.
+    assert stop_control.text == "Stop AI control of this computer"
+    assert stop_control.visible(stop_control) is False
+    stopped = Mock()
+    indicator.set_control_stop(stopped)
+    assert stop_control.visible(stop_control) is True
+    stop_control.action(icon, None)
+    stopped.assert_called_once_with()
+    indicator.set_control_stop(None)
+    assert stop_control.visible(stop_control) is False
+    assert icon.update_menu_calls == 2  # the menu is refreshed when the item appears and goes
+    icon.update_menu_calls = 0
+    # The meeting recorder item is hidden until the engine gives it a label, can be greyed out
+    # with the reason in its text, and calls its action when it is enabled.
+    assert meeting_action.visible(meeting_action) is False
+    record = Mock()
+    indicator.set_meeting_action("Start meeting recorder", record)
+    assert meeting_action.visible(meeting_action) is True and meeting_action.enabled(meeting_action) is True
+    assert meeting_action.text(meeting_action) == "Start meeting recorder"
+    meeting_action.action(icon, None)
+    record.assert_called_once_with()
+    indicator.set_meeting_action("Start meeting recorder (needs a speech-to-text model)", None, False)
+    assert meeting_action.visible(meeting_action) is True and meeting_action.enabled(meeting_action) is False
+    assert "needs a speech-to-text model" in meeting_action.text(meeting_action)
+    indicator.set_meeting_action(None, None)
+    assert meeting_action.visible(meeting_action) is False
+    # "Show meeting recorder controls" exists only while a meeting is being recorded.
+    assert meeting_controls.text == "Show meeting recorder controls"
+    assert meeting_controls.visible(meeting_controls) is False
+    show = Mock()
+    indicator.set_meeting_controls(show)
+    assert meeting_controls.visible(meeting_controls) is True
+    meeting_controls.action(icon, None)
+    show.assert_called_once_with()
+    indicator.set_meeting_controls(None)
+    assert meeting_controls.visible(meeting_controls) is False
+    icon.update_menu_calls = 0
     assert connected_clients.text == "Connected Clients"
     empty_client, = menu_items(connected_clients.action)
     assert empty_client.text == "No clients connected"

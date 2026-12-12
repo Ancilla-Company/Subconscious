@@ -36,28 +36,31 @@ final class _NodesPageState extends State<NodesPage> {
       final HiveRuntime runtime = widget.runtime;
       return Scaffold(
         appBar: AppBar(
-          title: const Text('Devices'),
+          title: Text(context.tr('hive.nodes.devices', 'Devices')),
           actions: <Widget>[
             if (runtime.isSignedIn) ...<Widget>[
               AppIconButton(
-                tooltip: 'Refresh',
+                tooltip: context.tr('hive.nodes.refresh', 'Refresh'),
                 icon: FluentIcons.arrow_clockwise_20_regular,
                 onPressed: runtime.refreshing ? null : runtime.forceRefresh,
               ),
               TextButton(
                 onPressed: runtime.signOut,
-                child: const Text('Sign out'),
+                child: Text(context.tr('hive.nodes.signOut', 'Sign out')),
               ),
             ],
           ],
         ),
         body: runtime.isSignedIn
             ? _NodeList(runtime: runtime, embedded: false)
-            : const Center(
+            : Center(
                 child: Padding(
-                  padding: EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(24),
                   child: Text(
-                    'Sign in from the Account page to see your devices.',
+                    context.tr(
+                      'hive.nodes.signInToSee',
+                      'Sign in from the Account page to see your devices.',
+                    ),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -121,7 +124,11 @@ final class DevicesRefreshButton extends StatelessWidget {
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             : const Icon(FluentIcons.arrow_clockwise_20_regular, size: 16),
-        label: Text(busy ? 'Refreshing' : 'Refresh'),
+        label: Text(
+          busy
+              ? context.tr('hive.nodes.refreshing', 'Refreshing')
+              : context.tr('hive.nodes.refresh', 'Refresh'),
+        ),
       );
     },
   );
@@ -136,7 +143,11 @@ final class _OfflineProblemNotice extends StatelessWidget {
   Widget build(BuildContext context) => AppBanner(
     key: const ValueKey<String>('devices-offline-problem'),
     tone: AppBannerTone.error,
-    message: 'This device is offline. $problem',
+    message: context.tr(
+      'hive.nodes.deviceOffline',
+      'This device is offline. {problem}',
+      args: <String, Object?>{'problem': problem},
+    ),
   );
 }
 
@@ -184,15 +195,15 @@ final class _NodeList extends StatelessWidget {
                   onPressed: () => runtime.hive.started
                       ? runtime.refresh()
                       : runtime.adoptSession(),
-                  child: const Text('Retry'),
+                  child: Text(context.tr('hive.nodes.retry', 'Retry')),
                 ),
               ],
             ),
           )
         else if (runtime.serverUnavailable)
-          const Padding(
-            key: ValueKey<String>('server-unavailable'),
-            padding: EdgeInsets.only(bottom: 12),
+          Padding(
+            key: const ValueKey<String>('server-unavailable'),
+            padding: const EdgeInsets.only(bottom: 12),
             child: Text(serverUnavailableMessage),
           ),
         if (runtime.offlineProblem case final String problem)
@@ -204,7 +215,10 @@ final class _NodeList extends StatelessWidget {
           AppBanner(
             key: const ValueKey<String>('engine-signed-out-banner'),
             tone: AppBannerTone.error,
-            message: 'Engine is not signed in. Sign out and sign in again to link it.',
+            message: context.tr(
+              'hive.nodes.engineSignedOut',
+              'Engine is not signed in. Sign out and sign in again to link it.',
+            ),
           ),
         if (runtime.hasLocalFullNode &&
             runtime.engineHiveState == 'hive_mismatch')
@@ -216,7 +230,9 @@ final class _NodeList extends StatelessWidget {
               OutlinedButton(
                 key: const ValueKey<String>('engine-reset-local-hive'),
                 onPressed: () => _confirmResetLocalHive(context, runtime),
-                child: const Text('Reset local hive data'),
+                child: Text(
+                  context.tr('hive.nodes.resetHive', 'Reset local hive data'),
+                ),
               ),
             ],
           ),
@@ -226,9 +242,9 @@ final class _NodeList extends StatelessWidget {
         if (local != null && local.node.status == 'pending')
           _PendingBanner(runtime: runtime, nodes: nodes),
         if (runtime.approvalAbility == ApprovalAbility.engineNotTrusted)
-          const Padding(
-            key: ValueKey<String>('engine-not-trusted-notice'),
-            padding: EdgeInsets.only(bottom: 12),
+          Padding(
+            key: const ValueKey<String>('engine-not-trusted-notice'),
+            padding: const EdgeInsets.only(bottom: 12),
             child: Text(engineNotTrustedMessage),
           ),
         if (runtime.showCannotApprove)
@@ -247,7 +263,8 @@ final class _NodeList extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 12),
             child: Text(note),
           ),
-        if (nodes.isEmpty && error == null) const Text('No devices yet.'),
+        if (nodes.isEmpty && error == null)
+          Text(context.tr('hive.nodes.noDevices', 'No devices yet.')),
         for (final DeviceGroup group in buildDeviceTree(
           nodes.where(runtime.isShownDevice).toList(),
         ))
@@ -274,21 +291,24 @@ Future<void> _confirmResetLocalHive(
     context: context,
     builder: (BuildContext dialog) => AppDialog(
       key: const ValueKey<String>('engine-reset-local-hive-dialog'),
-      title: 'Reset local hive data?',
-      content: const Text(
-        'The engine backs up its database, then clears its local hive '
-        'bookkeeping. Your threads and files are kept. You will need to sign '
-        'in again.',
+      title: dialog.tr('hive.nodes.resetHiveTitle', 'Reset local hive data?'),
+      content: Text(
+        dialog.tr(
+          'hive.nodes.resetHiveBody',
+          'The engine backs up its database, then clears its local hive '
+              'bookkeeping. Your threads and files are kept. You will need to sign '
+              'in again.',
+        ),
       ),
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(dialog).pop(false),
-          child: const Text('Cancel'),
+          child: Text(dialog.tr('hive.nodes.cancel', 'Cancel')),
         ),
         FilledButton(
           key: const ValueKey<String>('engine-reset-local-hive-confirm'),
           onPressed: () => Navigator.of(dialog).pop(true),
-          child: const Text('Reset'),
+          child: Text(dialog.tr('hive.nodes.reset', 'Reset')),
         ),
       ],
     ),
@@ -298,20 +318,36 @@ Future<void> _confirmResetLocalHive(
     await runtime.resetLocalHive();
   } on Object catch (error) {
     if (!context.mounted) return;
-    showAppSnack(context, 'Could not reset local hive data: $error');
+    showAppSnack(
+      context,
+      context.tr(
+        'hive.nodes.resetHiveFailed',
+        'Could not reset local hive data: {error}',
+        args: <String, Object?>{'error': error},
+      ),
+    );
   }
 }
 
-const String hiveMismatchMessage =
-    "This data directory belongs to a different hive. Use 'Reset local hive data' to back up and clear the local hive bookkeeping (your threads and files are kept), then sign in again.";
-const String serverUnavailableMessage = 'Server unavailable, retrying';
-const String engineNotTrustedMessage =
-    'The local engine is not approved. Sign the engine in again.';
-const String webCannotApproveMessage =
-    'Approve new devices from the Subconscious desktop app.';
-const String notTrustedMessage =
-    'This device is not approved yet. Approve it from another signed-in '
-    'device.';
+String get hiveMismatchMessage => trs(
+  'hive.nodes.hiveMismatch',
+  "This data directory belongs to a different hive. Use 'Reset local hive data' to back up and clear the local hive bookkeeping (your threads and files are kept), then sign in again.",
+);
+String get serverUnavailableMessage =>
+    trs('hive.nodes.serverUnavailable', 'Server unavailable, retrying');
+String get engineNotTrustedMessage => trs(
+  'hive.nodes.engineNotTrusted',
+  'The local engine is not approved. Sign the engine in again.',
+);
+String get webCannotApproveMessage => trs(
+  'hive.nodes.webCannotApprove',
+  'Approve new devices from the Subconscious desktop app.',
+);
+String get notTrustedMessage => trs(
+  'hive.nodes.notTrusted',
+  'This device is not approved yet. Approve it from another signed-in '
+      'device.',
+);
 
 bool _isServerUnavailable(Object error) =>
     error is HiveApiException &&
@@ -325,14 +361,19 @@ final class _LinkingCard extends StatelessWidget {
   const _LinkingCard();
 
   @override
-  Widget build(BuildContext context) => const AppCard(
-    key: ValueKey<String>('linking-card'),
+  Widget build(BuildContext context) => AppCard(
+    key: const ValueKey<String>('linking-card'),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('Linking to the engine on this computer...'),
-        SizedBox(height: 8),
-        LinearProgressIndicator(),
+        Text(
+          context.tr(
+            'hive.nodes.linking',
+            'Linking to the engine on this computer...',
+          ),
+        ),
+        const SizedBox(height: 8),
+        const LinearProgressIndicator(),
       ],
     ),
   );
@@ -349,17 +390,27 @@ final class _EngineMissingCard extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        const Text('Engine did not start. Retry, or check the engine log.'),
+        Text(
+          context.tr(
+            'hive.nodes.engineDidNotStart',
+            'Engine did not start. Retry, or check the engine log.',
+          ),
+        ),
         const SizedBox(height: 8),
         AppButtonRow(
           children: <Widget>[
             FilledButton(
               onPressed: runtime.retryLocalEngineLink,
-              child: const Text('Retry'),
+              child: Text(context.tr('hive.nodes.retry', 'Retry')),
             ),
             TextButton(
               onPressed: runtime.useThisPcAsRemoteClient,
-              child: const Text('Use this PC as a remote client'),
+              child: Text(
+                context.tr(
+                  'hive.nodes.useAsRemoteClient',
+                  'Use this PC as a remote client',
+                ),
+              ),
             ),
           ],
         ),
@@ -383,12 +434,18 @@ final class _ExecutorSection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text('Run tasks on', style: Theme.of(context).textTheme.titleSmall),
+          AppHeading(
+            context.tr('hive.nodes.runTasksOn', 'Run tasks on'),
+            level: 3,
+          ),
           const SizedBox(height: 4),
           Text(
-            'Pick a device for a conversation with the run-on control next to '
-            'the send button. The default is the engine this device is '
-            'connected to.',
+            context.tr(
+              'hive.nodes.runTasksHelp',
+              'Pick a device for a conversation with the run-on control next to '
+                  'the send button. The default is the engine this device is '
+                  'connected to.',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           if (!runtime.hasDefaultEngine)
@@ -396,7 +453,10 @@ final class _ExecutorSection extends StatelessWidget {
               key: const ValueKey<String>('executor-no-engine'),
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'Not connected to an engine.',
+                context.tr(
+                  'hive.nodes.notConnectedToEngine',
+                  'Not connected to an engine.',
+                ),
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
             ),
@@ -411,7 +471,9 @@ final class _ExecutorSection extends StatelessWidget {
                 ),
                 title: option.name,
                 subtitle: option.subtitle.isEmpty ? null : option.subtitle,
-                trailing: option.isHome ? const AppBadge('Default') : null,
+                trailing: option.isHome
+                    ? AppBadge(context.tr('hive.nodes.default', 'Default'))
+                    : null,
                 onTap: null,
               ),
         ],
@@ -432,7 +494,7 @@ final class _DeviceGroupCard extends StatelessWidget {
   /// nodes folded under it: sessions such as the desktop app or a paired browser
   /// extension. The local engine knows them with their type
   /// ([HiveRuntime.connectedClients]); another engine only reports their names.
-  List<AppDeviceTile> _connectedClientRows() {
+  List<AppDeviceTile> _connectedClientRows(BuildContext context) {
     final NodeView root = group.root;
     if (!root.node.isEngine) return const <AppDeviceTile>[];
     final Set<String> folded = <String>{
@@ -440,8 +502,10 @@ final class _DeviceGroupCard extends StatelessWidget {
     };
     final bool online = root.online || root.isLocal;
     String subtitle(String? type) => <String>[
-      online ? 'Online' : 'Offline',
-      'Client',
+      online
+          ? context.tr('hive.nodes.online', 'Online')
+          : context.tr('hive.nodes.offline', 'Offline'),
+      context.tr('hive.nodes.client', 'Client'),
       if (type != null && type.isNotEmpty) type.replaceAll('_', ' '),
     ].join(', ');
     if (root.isLocal && runtime.connectedClients.isNotEmpty) {
@@ -468,7 +532,7 @@ final class _DeviceGroupCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<AppDeviceTile> connected = _connectedClientRows();
+    final List<AppDeviceTile> connected = _connectedClientRows(context);
     return AppDeviceCard(
       key: ValueKey<String>('device-card-${group.root.node.id}'),
       // The "Clients: …" line stays in the header so what is connected reads at
@@ -501,13 +565,17 @@ final class _NodeTile {
         runtime.canApprove && node.status == 'pending' && !view.isLocal;
     final bool online = view.online || runtime.isOwnClientRow(view);
     final List<String> details = <String>[
-      node.isEngine ? 'Full node' : 'Client',
+      node.isEngine
+          ? context.tr('hive.nodes.fullNode', 'Full node')
+          : context.tr('hive.nodes.client', 'Client'),
       node.platform,
       if (node.status != 'active') node.status,
       if (online && view.tier != null) view.tier!,
     ].where((String s) => s.isNotEmpty).toList();
     final String subtitle = <String>[
-      online ? 'Online' : 'Offline',
+      online
+          ? context.tr('hive.nodes.online', 'Online')
+          : context.tr('hive.nodes.offline', 'Offline'),
       ...details,
     ].join(', ');
     // Any device that is not this one and is not running right now can be
@@ -520,27 +588,37 @@ final class _NodeTile {
     final bool isTrustedEngine = node.isEngine && view.trusted && !view.isLocal;
     final Widget? badge = canApprove || !isTrustedEngine
         ? null
-        : _engineBadge(isHome, isPreferred);
+        : _engineBadge(context, isHome, isPreferred);
     final Widget? approveButton = canApprove
         ? FilledButton.tonal(
             onPressed: () => _showApproval(context, runtime, node),
-            child: const Text('Approve'),
+            child: Text(context.tr('hive.nodes.approve', 'Approve')),
           )
         : null;
     final Widget? connectButton = !canApprove && isTrustedEngine
-        ? _engineAction(isHome, isPreferred)
+        ? _engineAction(context, isHome, isPreferred)
         : null;
     final Widget? removeButton = canRemove
         ? TextButton(
             onPressed: () => _confirmRemove(context, runtime, node),
-            child: const Text('Remove'),
+            child: Text(context.tr('hive.nodes.remove', 'Remove')),
           )
         : null;
     return AppDeviceTile(
-      title: view.isLocal ? '${node.name} (this device)' : node.name,
+      title: view.isLocal
+          ? context.tr(
+              'hive.nodes.thisDevice',
+              '{name} (this device)',
+              args: <String, Object?>{'name': node.name},
+            )
+          : node.name,
       subtitle: subtitle,
       detail: node.isEngine && view.clients.isNotEmpty
-          ? 'Clients: ${view.clients.join(', ')}'
+          ? context.tr(
+              'hive.nodes.clients',
+              'Clients: {names}',
+              args: <String, Object?>{'names': view.clients.join(', ')},
+            )
           : null,
       badge: badge,
       actions: <Widget>[
@@ -558,22 +636,32 @@ final class _NodeTile {
     final bool? confirmed = await showAppDialog<bool>(
       context: context,
       builder: (BuildContext context) => AppDialog(
-        title: 'Remove ${node.name}?',
+        title: context.tr(
+          'hive.nodes.removeTitle',
+          'Remove {name}?',
+          args: <String, Object?>{'name': node.name},
+        ),
         content: Text(
           node.isEngine
-              ? 'This engine is removed from your account. It can sign in '
-                    'again.'
-              : 'This device is removed from your account. It can sign in '
-                    'again.',
+              ? context.tr(
+                  'hive.nodes.removeEngineBody',
+                  'This engine is removed from your account. It can sign in '
+                      'again.',
+                )
+              : context.tr(
+                  'hive.nodes.removeDeviceBody',
+                  'This device is removed from your account. It can sign in '
+                      'again.',
+                ),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(context.tr('hive.nodes.cancel', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Remove'),
+            child: Text(context.tr('hive.nodes.remove', 'Remove')),
           ),
         ],
       ),
@@ -583,19 +671,30 @@ final class _NodeTile {
 
   /// The status pill for a trusted remote engine: Connected while this device
   /// is linked to it, Preferred for an offline preferred engine.
-  Widget? _engineBadge(bool isHome, bool isPreferred) {
-    if (isHome) return const AppBadge('Connected', tone: AppBadgeTone.accent);
-    if (!view.online && isPreferred) return const AppBadge('Preferred');
+  Widget? _engineBadge(BuildContext context, bool isHome, bool isPreferred) {
+    if (isHome) {
+      return AppBadge(
+        context.tr('hive.nodes.connected', 'Connected'),
+        tone: AppBadgeTone.accent,
+      );
+    }
+    if (!view.online && isPreferred) {
+      return AppBadge(context.tr('hive.nodes.preferred', 'Preferred'));
+    }
     return null;
   }
 
-  Widget? _engineAction(bool isHome, bool isPreferred) {
+  Widget? _engineAction(BuildContext context, bool isHome, bool isPreferred) {
     if (isHome || !view.online) return null;
     // While the card says it is (re)connecting, no Connect is offered.
     if (engineCardViewFor(runtime).showProgress) return null;
     return TextButton(
       onPressed: () => runtime.selectEngine(view.node.id),
-      child: Text(isPreferred ? 'Connect (preferred)' : 'Connect'),
+      child: Text(
+        isPreferred
+            ? context.tr('hive.nodes.connectPreferred', 'Connect (preferred)')
+            : context.tr('hive.nodes.connect', 'Connect'),
+      ),
     );
   }
 }
@@ -618,7 +717,7 @@ final class _EngineCard extends StatelessWidget {
         children: <Widget>[
           Semantics(
             liveRegion: true,
-            child: Text(view.title, style: theme.textTheme.titleMedium),
+            child: AppHeading(view.title, level: 2),
           ),
           const SizedBox(height: 4),
           Text(view.detail),
@@ -709,21 +808,36 @@ final class _PendingBannerState extends State<_PendingBanner> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            _fallback ? 'Waiting for approval' : 'Connecting to your account',
+            _fallback
+                ? context.tr('hive.nodes.waitingApproval', 'Waiting for approval')
+                : context.tr(
+                    'hive.nodes.connectingAccount',
+                    'Connecting to your account',
+                  ),
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
           Text(
             _fallback
-                ? 'No signed-in device has approved this one yet. Open '
-                      'Account > Devices on a signed-in computer. If asked, '
-                      'both screens must show the same code.'
-                : 'Your account devices approve this one automatically.',
+                ? context.tr(
+                    'hive.nodes.noApproverYet',
+                    'No signed-in device has approved this one yet. Open '
+                        'Account > Devices on a signed-in computer. If asked, '
+                        'both screens must show the same code.',
+                  )
+                : context.tr(
+                    'hive.nodes.autoApprove',
+                    'Your account devices approve this one automatically.',
+                  ),
           ),
           if (_fallback)
             for (final NodeView approver in approvers)
               _CodeRow(
-                label: 'Code with ${approver.node.name}',
+                label: context.tr(
+                  'hive.nodes.codeWith',
+                  'Code with {name}',
+                  args: <String, Object?>{'name': approver.node.name},
+                ),
                 code: runtime.codeFor(approver.node),
               ),
         ],
@@ -794,14 +908,21 @@ final class _ApproveNodeDialogState extends State<ApproveNodeDialog> {
 
   @override
   Widget build(BuildContext context) => AppDialog(
-    title: 'Approve ${widget.pending.name}?',
+    title: context.tr(
+      'hive.nodes.approveTitle',
+      'Approve {name}?',
+      args: <String, Object?>{'name': widget.pending.name},
+    ),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        const Text(
-          'Check that this code is the same on the new device. If it differs, '
-          'do not approve.',
+        Text(
+          context.tr(
+            'hive.nodes.checkCode',
+            'Check that this code is the same on the new device. If it differs, '
+                'do not approve.',
+          ),
         ),
         const SizedBox(height: 16),
         FutureBuilder<String>(
@@ -828,11 +949,13 @@ final class _ApproveNodeDialogState extends State<ApproveNodeDialog> {
     actions: <Widget>[
       TextButton(
         onPressed: _working ? null : () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(context.tr('hive.nodes.cancel', 'Cancel')),
       ),
       FilledButton(
         onPressed: _working ? null : _approve,
-        child: const Text('Codes match, approve'),
+        child: Text(
+          context.tr('hive.nodes.codesMatch', 'Codes match, approve'),
+        ),
       ),
     ],
   );
@@ -866,12 +989,23 @@ String devicesLoadFailedMessage(Object error, [String? lastAuthError]) {
   if (error is HiveApiException &&
       (error.statusCode == 401 || error.statusCode == 403)) {
     final String detail = lastAuthError == null ? '' : ' ($lastAuthError)';
-    return 'Your session expired or was rejected by the server. '
-        'Sign in again.$detail';
+    return trs(
+      'hive.nodes.sessionExpired',
+      'Your session expired or was rejected by the server. '
+          'Sign in again.{detail}',
+      args: <String, Object?>{'detail': detail},
+    );
   }
   if (_isServerUnavailable(error)) return serverUnavailableMessage;
   if (error is HiveApiException && error.statusCode >= 400) {
-    return 'The server returned ${error.statusCode}. Try again later.';
+    return trs(
+      'hive.nodes.serverReturned',
+      'The server returned {status}. Try again later.',
+      args: <String, Object?>{'status': error.statusCode},
+    );
   }
-  return "Couldn't load your devices. Check your connection and try again.";
+  return trs(
+    'hive.nodes.loadFailed',
+    "Couldn't load your devices. Check your connection and try again.",
+  );
 }

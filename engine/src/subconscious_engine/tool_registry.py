@@ -12,6 +12,7 @@ from pydantic_ai import Tool
 
 
 OFFICIAL_MCP_REGISTRY = "https://registry.modelcontextprotocol.io"
+GITHUB_MCP_REGISTRY = "https://api.mcp.github.com"
 REGISTRY_CONFIG_ENV = "SUBCONSCIOUS_TOOL_REGISTRY_CONFIG"
 
 
@@ -26,7 +27,8 @@ class RegistryEndpoint(BaseModel):
 class ToolRegistryConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     registries: list[RegistryEndpoint] = Field(default_factory=lambda: [
-        RegistryEndpoint(id="official", base_url=OFFICIAL_MCP_REGISTRY)
+        RegistryEndpoint(id="official", base_url=OFFICIAL_MCP_REGISTRY),
+        RegistryEndpoint(id="github", base_url=GITHUB_MCP_REGISTRY),
     ])
 
     @classmethod

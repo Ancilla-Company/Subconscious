@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import 'extension_host.dart';
 import 'extension_pairing.dart';
@@ -76,8 +77,11 @@ final class ExtensionPairingController extends ChangeNotifier {
     _notify();
     try {
       if (!await granted) {
-        throw const PairingException(
-          'Allow access to the engine address to pair this browser.',
+        throw PairingException(
+          trs(
+            'extension.allowPair',
+            'Allow access to the engine address to pair this browser.',
+          ),
         );
       }
       connection = await pairing.pair(
@@ -93,7 +97,11 @@ final class ExtensionPairingController extends ChangeNotifier {
       status = ExtensionEngineStatus.found;
       _notify();
     } on Object catch (failure) {
-      error = 'Pairing failed: $failure';
+      error = trs(
+        'extension.pairingFailed',
+        'Pairing failed: {error}',
+        args: <String, Object?>{'error': failure},
+      );
       status = ExtensionEngineStatus.found;
       _notify();
     }
@@ -111,7 +119,10 @@ final class ExtensionPairingController extends ChangeNotifier {
         uri.host.isEmpty ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         joining.isEmpty) {
-      error = 'Enter the engine address (http://host:port) and its token.';
+      error = trs(
+        'extension.enterAddress',
+        'Enter the engine address (http://host:port) and its token.',
+      );
       _notify();
       return;
     }
@@ -121,7 +132,10 @@ final class ExtensionPairingController extends ChangeNotifier {
     _notify();
     try {
       if (!await granted) {
-        error = 'Allow access to the engine address to connect.';
+        error = trs(
+          'extension.allowConnect',
+          'Allow access to the engine address to connect.',
+        );
         status = ExtensionEngineStatus.notFound;
         _notify();
         return;
@@ -143,7 +157,11 @@ final class ExtensionPairingController extends ChangeNotifier {
       _notify();
       await onConnectionChanged?.call();
     } on Object catch (failure) {
-      error = 'Could not save the connection: $failure';
+      error = trs(
+        'extension.saveFailed',
+        'Could not save the connection: {error}',
+        args: <String, Object?>{'error': failure},
+      );
       status = ExtensionEngineStatus.notFound;
       _notify();
     }

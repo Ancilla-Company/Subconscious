@@ -21,6 +21,11 @@ from .auth import EngineAuthToken
 from .capabilities import CapabilityResolver, RemoteCapabilitySource
 from .catalog import CatalogClient
 from .background import BackgroundStatusIndicator, SystemTrayStatusIndicator
+from .desktop import build_desktop_service
+from .desktop.notifier import SessionNotifier
+from .meetings import MeetingService, MeetingSettings
+from .meetings.tools import MeetingTools
+from .desktop.dictation_shortcut import DictationShortcut
 from .config import EngineConfig, Environment
 from .configuration import EncryptedModelConfigurationStore
 from .events import EventBus
@@ -84,10 +89,12 @@ class EngineHost:
             config.resolved_data_directory
         )
         self.event_bus = EventBus()
-        self.tool_registry = ToolRegistry()
-        self.rag_service = WorkspaceRagService(
-            model_cache_directory=config.resolved_model_directory
-        )
+        # Desktop control exists only on a machine that can really be controlled (an interactive
+        # desktop with the platform libraries); otherwise no tool is registered for it.
+        self.desktop_notifier = SessionNotifier()
+        self.desktop = build_desktop_service(self.desktop_notifier)
+        self.tool_registry = ToolRegistry(desktop=self.desktop)
+        self.rag_service = WorkspaceRagService()
         self.agent_manager = AgentManager()
         self.telemetry = TelemetryStore(config.resolved_data_directory / "telemetry.db")
         registry_config, self.tool_registry_config_path = ToolRegistryConfig.load(
@@ -194,6 +201,19 @@ class EngineHost:
             auto_approve_account_devices=hive.auto_approve_account_devices,
         )
         self.app.state.hive_service = self.hive_service
+        self.app.state.desktop = self.desktop
+        # Connection discovery searches the registries the user configured (official + GitHub by default).
+        self.app.state.portable_tool_registry = self.portable_tool_registry
+        self.desktop_notifier.attach(self.app)
+        # Meeting detection and live transcription run for as long as this engine does.
+        self.meetings = MeetingService(
+            self.app, settings=MeetingSettings.load(config.resolved_data_directory),
+            directory=config.resolved_data_directory)
+        self.app.state.meetings = self.meetings
+        self.app.state.meeting_tools = MeetingTools(self.meetings)
+        # The system-wide dictation shortcut (off until the user turns it on in Settings, Audio).
+        self.dictation_shortcut = DictationShortcut(self.app, config.resolved_data_directory)
+        self.app.state.dictation_shortcut = self.dictation_shortcut
         self.app.state.profile_manager = profiles
         self.app.state.profile_id = self.profile_id
         self.hive_service.attach(self.app)
@@ -321,6 +341,9 @@ class EngineHost:
             raise RuntimeError("The engine host is already running.")
 
         self._loop = asyncio.get_running_loop()
+        self.desktop_notifier.bind_loop(self._loop)
+        self.meetings.start_watching()
+        self.dictation_shortcut.start()
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server_task: asyncio.Task[None] | None = None
         unsubscribe_clients: Callable[[], None] | None = None
@@ -406,6 +429,8 @@ class EngineHost:
                 # Let the turn/agent-run code raise desktop notifications without
                 # knowing about the tray. A no-op when headless.
                 indicator = self._status_indicator
+                self.desktop_notifier.tray = indicator
+                self.meetings.tray = indicator
                 self.app.state.notify_desktop = (
                     lambda message, title=None: indicator.notify(message, title=title)
                 )
@@ -420,6 +445,12 @@ class EngineHost:
                 with logged_suppress(asyncio.CancelledError, Exception):
                     await hive_startup
         finally:
+            with logged_suppress(Exception):
+                await self.meetings.shutdown()
+            self.dictation_shortcut.stop()
+            if self.desktop is not None:
+                self.desktop.sessions.stop("the engine is shutting down")
+                self.desktop.close()
             with logged_suppress(Exception):
                 await self.hive_service.shutdown()
             self._signal_stop()

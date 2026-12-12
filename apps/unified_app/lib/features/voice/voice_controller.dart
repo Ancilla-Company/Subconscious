@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart' show trs;
 
+import 'earcons.dart';
 import 'voice_io.dart';
 import 'wav.dart';
 
@@ -28,13 +30,18 @@ final class VoiceController extends ChangeNotifier {
     required EngineRepository Function() repository,
     MicCapture Function()? micFactory,
     ClipPlayer Function()? playerFactory,
+    Earcons earcons = const SilentEarcons(),
   }) : _repository = repository,
        _micFactory = micFactory ?? RecordMicCapture.new,
-       _playerFactory = playerFactory ?? AudioPlayersClipPlayer.new;
+       _playerFactory = playerFactory ?? AudioPlayersClipPlayer.new,
+       _earcons = earcons;
 
   final EngineRepository Function() _repository;
   final MicCapture Function() _micFactory;
   final ClipPlayer Function() _playerFactory;
+
+  /// The start and stop sounds of dictation.
+  final Earcons _earcons;
 
   List<ModelInfo> _models = const <ModelInfo>[];
 
@@ -81,10 +88,12 @@ final class VoiceController extends ChangeNotifier {
     try {
       if (!await mic.ensurePermission()) {
         await mic.dispose();
-        _fail('Microphone access was not granted.');
+        _fail(trs('voice.micDenied', 'Microphone access was not granted.'));
         return;
       }
       _dictated.clear();
+      // The start sound plays first, so it is not in the recording.
+      await _earcons.started();
       final Stream<Uint8List> pcm = await mic.start(sampleRate: _dictationRate);
       _dictationMic = mic;
       _dictationSubscription = pcm.listen(_dictated.add);
@@ -92,7 +101,13 @@ final class VoiceController extends ChangeNotifier {
       notifyListeners();
     } on Object catch (error) {
       await mic.dispose();
-      _fail("Couldn't start recording: $error");
+      _fail(
+        trs(
+          'voice.startRecordingFailed',
+          "Couldn't start recording: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     }
   }
 
@@ -101,6 +116,7 @@ final class VoiceController extends ChangeNotifier {
     final ModelInfo? model = transcriptionModel;
     if (dictation != DictationState.recording || model == null) return null;
     await _releaseDictationMic();
+    unawaited(_earcons.stopped());
     final Uint8List pcm = _dictated.takeBytes();
     if (pcm.isEmpty) {
       dictation = DictationState.idle;
@@ -116,7 +132,13 @@ final class VoiceController extends ChangeNotifier {
         mediaType: 'audio/wav',
       );
     } on Object catch (error) {
-      _fail("Couldn't transcribe the recording: $error");
+      _fail(
+        trs(
+          'voice.transcribeFailed',
+          "Couldn't transcribe the recording: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
       return null;
     } finally {
       dictation = DictationState.idle;
@@ -127,6 +149,7 @@ final class VoiceController extends ChangeNotifier {
   Future<void> cancelDictation() async {
     if (dictation != DictationState.recording) return;
     await _releaseDictationMic();
+    if (!_disposed) unawaited(_earcons.stopped());
     _dictated.clear();
     dictation = DictationState.idle;
     notifyListeners();
@@ -168,7 +191,15 @@ final class VoiceController extends ChangeNotifier {
       if (!identical(_speaker, player)) return; // stopped while synthesizing
       await player.play(audio.bytes, audio.mediaType);
     } on Object catch (error) {
-      if (identical(_speaker, player)) _fail("Couldn't read the reply: $error");
+      if (identical(_speaker, player)) {
+        _fail(
+          trs(
+            'voice.readReplyFailed',
+            "Couldn't read the reply: {error}",
+            args: <String, Object?>{'error': error},
+          ),
+        );
+      }
     } finally {
       if (identical(_speaker, player)) {
         _speaker = null;
@@ -230,7 +261,13 @@ final class VoiceController extends ChangeNotifier {
       );
     } on Object catch (error) {
       await _endRealtime();
-      _fail("Couldn't start the voice session: $error");
+      _fail(
+        trs(
+          'voice.startSessionFailed',
+          "Couldn't start the voice session: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
     }
   }
 
@@ -271,7 +308,7 @@ final class VoiceController extends ChangeNotifier {
     try {
       if (!await mic.ensurePermission()) {
         await mic.dispose();
-        _fail('Microphone access was not granted.');
+        _fail(trs('voice.micDenied', 'Microphone access was not granted.'));
         await stopRealtime();
         return;
       }
@@ -285,7 +322,13 @@ final class VoiceController extends ChangeNotifier {
       notifyListeners();
     } on Object catch (error) {
       await mic.dispose();
-      _fail("Couldn't start the microphone: $error");
+      _fail(
+        trs(
+          'voice.startMicFailed',
+          "Couldn't start the microphone: {error}",
+          args: <String, Object?>{'error': error},
+        ),
+      );
       await stopRealtime();
     }
   }

@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from subconscious_engine.api.extra_schemas import AgentDto, UpsertAgentRequest
+from subconscious_engine.rag.scope import validate_scope_json
 from subconscious_engine.services.agent_graphs import normalize, validate_agent_graph
 from subconscious_engine.storage.models import AgentRecord, Workspace, utc_now
 
@@ -136,6 +137,8 @@ class AgentDefinitionService:
             row.graph_config = normalize(validate_agent_graph(raw_graph)) if raw_graph else None
         if creating or "skills_config" in sent:
             row.skills_config = _skill_list(request.skills_config)
+        if creating or "rag_scopes" in sent:
+            row.rag_scopes = validate_scope_json(request.rag_scopes)  # ScopeError is a ValueError
         if "enabled" in sent and request.enabled is not None:
             row.enabled = request.enabled
         owner = current_owner
@@ -167,5 +170,6 @@ class AgentDefinitionService:
             uuid=row.uuid, name=row.name, description=row.description, instructions=row.instructions,
             default_model_id=row.default_model_id, tools_config=row.tools_config,
             approval_config=row.approval_config, graph_config=row.graph_config,
-            skills_config=row.skills_config, workspace_uuid=workspace_uuid, enabled=row.enabled,
+            skills_config=row.skills_config, rag_scopes=row.rag_scopes,
+            workspace_uuid=workspace_uuid, enabled=row.enabled,
             created_at=row.created_at, updated_at=row.updated_at)

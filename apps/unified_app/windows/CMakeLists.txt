@@ -97,6 +97,10 @@ endif()
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
+# Flutter only creates this folder when some package ships a build hook. None of ours does,
+# and install(DIRECTORY) fails on a missing source ("file INSTALL cannot find ...native_assets"),
+# so create it (empty) at configure time.
+file(MAKE_DIRECTORY "${NATIVE_ASSETS_DIR}")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
    COMPONENT Runtime)

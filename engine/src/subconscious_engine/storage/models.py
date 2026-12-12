@@ -61,6 +61,9 @@ class Workspace(SyncColumns, Base):
     directories: Mapped[str | None] = mapped_column(Text)
     approval_config: Mapped[str | None] = mapped_column(Text)
     rag_config: Mapped[str | None] = mapped_column(Text)
+    # Directory allowlist for RAG/knowledge-graph access: {"roots": {"<index>": ["a/b"]}}.
+    # NULL = no restriction at this layer; agent and thread layers can only narrow it.
+    rag_scopes: Mapped[str | None] = mapped_column(Text)
     default_model_id: Mapped[str | None] = mapped_column(String)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
@@ -79,6 +82,7 @@ class ConversationThread(SyncColumns, Base):
     tools_config: Mapped[str | None] = mapped_column(Text)
     skills_config: Mapped[str | None] = mapped_column(Text)
     approval_config: Mapped[str | None] = mapped_column(Text)
+    rag_scopes: Mapped[str | None] = mapped_column(Text)  # narrows the workspace/agent scope
     # When set, this thread is bound to an agent (``agents.uuid``); the turn resolves that
     # agent's instructions/model/tools/approval. ``kind`` is "chat" for the standing
     # conversation a user holds with the agent, or "agent_run" for a thread spun up by a
@@ -250,6 +254,8 @@ class AgentRecord(Base):
     # works with; NULL inherits the thread's/workspace's selection.
     graph_config: Mapped[str | None] = mapped_column(Text)
     skills_config: Mapped[str | None] = mapped_column(Text)
+    # Directory allowlist for this agent's RAG/knowledge-graph access (see Workspace.rag_scopes).
+    rag_scopes: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
@@ -282,6 +288,53 @@ class TriggerRecord(Base):
     last_status: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class ConnectionRecord(Base):
+    """A linked account (Jira, GitHub, a mailbox...) that tools and agents can use.
+
+    Only metadata lives here. The secret (API key, token, password) is in the encrypted store
+    (``connection_secrets``) or, for ``oauth_mcp``, in the OAuth state of the linked MCP tool
+    (``tool_uuid``). Secrets never reach the model: tools select a connection by name and the
+    engine injects the credential into the request. Local to this engine (not hive-synced).
+
+    ``auth_kind``: ``oauth_mcp`` (sign-in through the MCP server at ``tool_uuid``), ``api_key``
+    (sent in ``header_name``), ``bearer``, ``basic`` or ``none``. ``allowed_hosts`` is a JSON list;
+    a credential is only ever sent to those hosts.
+    """
+
+    __tablename__ = "connections"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String, unique=True, default=new_uuid)
+    label: Mapped[str] = mapped_column(String)
+    provider: Mapped[str] = mapped_column(String, default="custom")
+    auth_kind: Mapped[str] = mapped_column(String, default="none")
+    tool_uuid: Mapped[str | None] = mapped_column(String)
+    api_base_url: Mapped[str | None] = mapped_column(Text)
+    # The service's home page; its icon is the connection's logo (fetched by the engine, see
+    # services.connection_logos). NULL shows a placeholder.
+    website: Mapped[str | None] = mapped_column(Text)
+    allowed_hosts: Mapped[str] = mapped_column(Text, default="[]")
+    header_name: Mapped[str | None] = mapped_column(String)
+    identity: Mapped[str | None] = mapped_column(String)
+    scopes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String, default="active")
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class AgentConnectionGrant(Base):
+    """An agent may use a connection. ``access`` is ``read`` (GET/HEAD and read-only MCP tools)
+    or ``write``. Grants only matter for an agent whose tools config sets ``connections:
+    granted``; any other agent (and a plain chat) may use every active connection."""
+
+    __tablename__ = "agent_connections"
+    __table_args__ = (UniqueConstraint("agent_uuid", "connection_uuid", name="uq_agent_connection"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_uuid: Mapped[str] = mapped_column(String, index=True)
+    connection_uuid: Mapped[str] = mapped_column(String, index=True)
+    access: Mapped[str] = mapped_column(String, default="read")
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
 
 
 class TodoItem(Base):

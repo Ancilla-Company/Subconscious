@@ -28,7 +28,10 @@ Widget _app(
   Brightness brightness = Brightness.light,
   ThemeData? theme,
 }) => MaterialApp(
-  theme: theme ?? ThemeData(brightness: brightness),
+  // Desktop sizes (32 dp controls): touch platforms raise targets to 44-48 dp.
+  theme:
+      theme ??
+      ThemeData(brightness: brightness, platform: TargetPlatform.windows),
   home: Scaffold(body: body),
 );
 

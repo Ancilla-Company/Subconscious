@@ -1,5 +1,6 @@
 import 'package:core_business_logic/core_business_logic.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 import '../hive_runtime.dart';
 import 'nodes_page.dart';
@@ -26,15 +27,24 @@ final class HomeEnginePanel extends StatelessWidget {
       final NodeView? local = runtime.localNode;
       final bool pending = local != null && local.node.status == 'pending';
       final String title = pending
-          ? 'Connecting to your account'
-          : 'No engine reachable';
+          ? context.tr(
+              'hive.homeEngine.connectingTitle',
+              'Connecting to your account',
+            )
+          : context.tr('hive.homeEngine.noEngineTitle', 'No engine reachable');
       final String body = pending
-          ? 'Your account devices approve this one automatically. If it '
-                'takes longer than a minute, open Account > Devices on a '
-                'computer that is signed in to Subconscious.'
-          : 'None of your engines is online. Start Subconscious on your '
-                'computer, make sure it is signed in to the same account, '
-                'then try again.';
+          ? context.tr(
+              'hive.homeEngine.pendingBody',
+              'Your account devices approve this one automatically. If it '
+                  'takes longer than a minute, open Account > Devices on a '
+                  'computer that is signed in to Subconscious.',
+            )
+          : context.tr(
+              'hive.homeEngine.noEngineBody',
+              'None of your engines is online. Start Subconscious on your '
+                  'computer, make sure it is signed in to the same account, '
+                  'then try again.',
+            );
       final Object? failure = runtime.error ?? error;
       return Center(
         child: SingleChildScrollView(
@@ -71,12 +81,12 @@ final class HomeEnginePanel extends StatelessWidget {
                 const SizedBox(height: 24),
                 FilledButton(
                   onPressed: onRetry,
-                  child: const Text('Try again'),
+                  child: Text(context.tr('hive.homeEngine.tryAgain', 'Try again')),
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.devices_other_outlined),
-                  label: const Text('Devices'),
+                  label: Text(context.tr('hive.homeEngine.devices', 'Devices')),
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (BuildContext context) =>

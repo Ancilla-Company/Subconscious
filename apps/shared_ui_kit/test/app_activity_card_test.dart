@@ -88,6 +88,44 @@ void main() {
       expect(find.byIcon(Icons.stop_circle_outlined), findsOneWidget);
     });
 
+    testWidgets('actions sit left of the chevron and do not toggle the card', (
+      tester,
+    ) async {
+      int pressed = 0;
+      await tester.pumpWidget(
+        _app(
+          SizedBox(
+            width: 400,
+            child: AppActivityCard(
+              title: 'write file',
+              state: AppActivityState.success,
+              actions: <Widget>[
+                AppIconButton(
+                  icon: Icons.difference_outlined,
+                  tooltip: 'Show changes',
+                  size: AppIconButtonSize.small,
+                  onPressed: () => pressed++,
+                ),
+              ],
+              child: const Text('details'),
+            ),
+          ),
+        ),
+      );
+      final double action = tester
+          .getCenter(find.byTooltip('Show changes'))
+          .dx;
+      final double chevron = tester.getCenter(find.byIcon(Icons.expand_more)).dx;
+      expect(action, lessThan(chevron));
+      await tester.tap(find.byTooltip('Show changes'));
+      await tester.pumpAndSettle();
+      expect(pressed, 1);
+      expect(find.text('details'), findsNothing);
+      await tester.tap(find.byIcon(Icons.expand_more));
+      await tester.pumpAndSettle();
+      expect(find.text('details'), findsOneWidget);
+    });
+
     testWidgets('semantics name the title, state and open state', (
       tester,
     ) async {

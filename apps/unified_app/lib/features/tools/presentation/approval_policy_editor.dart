@@ -25,12 +25,49 @@ final class ApprovalPolicyEditor extends StatelessWidget {
   final ValueChanged<RememberedPermission>? onRevoke;
   final bool enabled;
 
-  static const Map<ToolOperation, String> _hints = <ToolOperation, String>{
-    ToolOperation.create: 'Add something new: a note, a todo, a file.',
-    ToolOperation.read: 'Look at something without changing it.',
-    ToolOperation.update: 'Change something, or run a command.',
-    ToolOperation.delete: 'Remove something.',
-  };
+  static String _hint(BuildContext context, ToolOperation operation) =>
+      switch (operation) {
+        ToolOperation.create => context.tr(
+          'tools.approval.hintCreate',
+          'Add something new: a note, a todo, a file.',
+        ),
+        ToolOperation.read => context.tr(
+          'tools.approval.hintRead',
+          'Look at something without changing it.',
+        ),
+        ToolOperation.update => context.tr(
+          'tools.approval.hintUpdate',
+          'Change something, or run a command.',
+        ),
+        ToolOperation.delete => context.tr(
+          'tools.approval.hintDelete',
+          'Remove something.',
+        ),
+      };
+
+  static String _operationLabel(BuildContext context, ToolOperation operation) =>
+      switch (operation) {
+        ToolOperation.create => context.tr(
+          'tools.approval.opCreate',
+          'Create',
+        ),
+        ToolOperation.read => context.tr('tools.approval.opRead', 'Read'),
+        ToolOperation.update => context.tr(
+          'tools.approval.opUpdate',
+          'Update',
+        ),
+        ToolOperation.delete => context.tr(
+          'tools.approval.opDelete',
+          'Delete',
+        ),
+      };
+
+  static String _policyLabel(BuildContext context, ToolPolicy policy) =>
+      switch (policy) {
+        ToolPolicy.off => context.tr('tools.approval.policyOff', 'Off'),
+        ToolPolicy.ask => context.tr('tools.approval.policyAsk', 'Ask'),
+        ToolPolicy.allow => context.tr('tools.approval.policyAllow', 'Allow'),
+      };
 
   Widget _row(BuildContext context, ToolOperation operation) {
     final ThemeData theme = Theme.of(context);
@@ -47,9 +84,9 @@ final class ApprovalPolicyEditor extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(operation.label),
+                Text(_operationLabel(context, operation)),
                 Text(
-                  _hints[operation]!,
+                  _hint(context, operation),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -66,7 +103,10 @@ final class ApprovalPolicyEditor extends StatelessWidget {
                   onChanged(policy.withOperation(operation, value)),
               segments: <AppSegment<ToolPolicy>>[
                 for (final ToolPolicy value in ToolPolicy.values)
-                  AppSegment<ToolPolicy>(value: value, label: value.label),
+                  AppSegment<ToolPolicy>(
+                    value: value,
+                    label: _policyLabel(context, value),
+                  ),
               ],
             ),
           ),
@@ -83,8 +123,11 @@ final class ApprovalPolicyEditor extends StatelessWidget {
     }
     if (items.isEmpty) {
       return Text(
-        'Nothing yet. Choose Always allow when a tool asks, and it appears '
-        'here.',
+        context.tr(
+          'tools.approval.nothingYet',
+          'Nothing yet. Choose Always allow when a tool asks, and it appears '
+              'here.',
+        ),
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
@@ -105,8 +148,17 @@ final class ApprovalPolicyEditor extends StatelessWidget {
                       Text(item.tool, overflow: TextOverflow.ellipsis),
                       Text(
                         item.operation.isEmpty
-                            ? 'Always allowed'
-                            : 'Always allowed · ${item.operation}',
+                            ? context.tr(
+                                'tools.approval.alwaysAllowed',
+                                'Always allowed',
+                              )
+                            : context.tr(
+                                'tools.approval.alwaysAllowedOp',
+                                'Always allowed · {operation}',
+                                args: <String, Object?>{
+                                  'operation': item.operation,
+                                },
+                              ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -116,7 +168,11 @@ final class ApprovalPolicyEditor extends StatelessWidget {
                 ),
                 if (onRevoke != null)
                   AppIconButton(
-                    tooltip: 'Stop always allowing ${item.tool}',
+                    tooltip: context.tr(
+                      'tools.approval.stopAlways',
+                      'Stop always allowing {tool}',
+                      args: <String, Object?>{'tool': item.tool},
+                    ),
                     icon: FluentIcons.dismiss_20_regular,
                     onPressed: enabled ? () => onRevoke!(item) : null,
                   ),
@@ -133,10 +189,15 @@ final class ApprovalPolicyEditor extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const AppFieldLabel('Tool permissions'),
+        AppFieldLabel(
+          context.tr('tools.approval.permissions', 'Tool permissions'),
+        ),
         Text(
-          'Off hides the tool from the assistant. Ask has you approve each '
-          'call. Allow runs it without asking.',
+          context.tr(
+            'tools.approval.permissionsHelp',
+            'Off hides the tool from the assistant. Ask has you approve each '
+                'call. Allow runs it without asking.',
+          ),
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -145,7 +206,9 @@ final class ApprovalPolicyEditor extends StatelessWidget {
         for (final ToolOperation operation in ToolOperation.values)
           _row(context, operation),
         const SizedBox(height: AppSpacing.row),
-        const AppFieldLabel('Always allowed'),
+        AppFieldLabel(
+          context.tr('tools.approval.alwaysAllowedLabel', 'Always allowed'),
+        ),
         _rememberedList(context),
       ],
     );

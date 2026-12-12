@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../models/agent_graph.dart';
 import '../models/approval_policy.dart';
 import '../models/catalog_models.dart';
+import '../models/connection_models.dart';
 import '../models/engine_models.dart';
 import '../models/media_models.dart';
 import '../models/task_models.dart';
@@ -210,9 +211,35 @@ final class RestEngineClient {
 
   Future<void> deleteThread(String threadUuid) =>
       _delete('threads/${_segment(threadUuid)}');
-  Future<List<ChatMessage>> listMessages(String threadUuid) async => _getList(
+  /// A thread's messages in thread order. With [limit] only the newest
+  /// [limit] come back; [before] (a message uuid) returns the [limit] messages
+  /// just older than that one; [around] returns that message with a few older
+  /// ones and everything after it.
+  Future<List<ChatMessage>> listMessages(
+    String threadUuid, {
+    int? limit,
+    String? before,
+    String? around,
+  }) async => _getList(
     'threads/${_segment(threadUuid)}/messages',
     ChatMessage.fromJson,
+    query: <String, String>{
+      'limit': ?limit?.toString(),
+      'before': ?before,
+      'around': ?around,
+    },
+  );
+
+  /// User and assistant messages of the whole thread that contain [text],
+  /// newest first.
+  Future<List<ChatMessage>> searchMessages(
+    String threadUuid,
+    String text, {
+    int limit = 50,
+  }) async => _getList(
+    'threads/${_segment(threadUuid)}/messages/search',
+    ChatMessage.fromJson,
+    query: <String, String>{'q': text, 'limit': '$limit'},
   );
 
   Future<ChatMessage> createMessage({
@@ -339,6 +366,71 @@ final class RestEngineClient {
     }
     return transcript;
   }
+
+  /// `GET /api/v1/audio/local`: the on-device speech models and their downloads.
+  Future<LocalSpeechState> getLocalSpeech() async => LocalSpeechState.fromJson(
+    _mapResponse(await _request('GET', 'audio/local')),
+  );
+
+  /// `POST /api/v1/audio/local/{id}/download`: the engine starts downloading
+  /// the model (nothing happens if it is already there). Progress is in the
+  /// state returned by [getLocalSpeech].
+  Future<LocalSpeechState> downloadLocalSpeech(String modelId) async =>
+      LocalSpeechState.fromJson(
+        _mapResponse(
+          await _request('POST', 'audio/local/${_segment(modelId)}/download'),
+        ),
+      );
+
+  /// `PUT /api/v1/audio/local`. Chooses the dictation model; null turns the
+  /// on-device model off. It does not download anything.
+  Future<LocalSpeechState> selectLocalSpeech(String? modelId) async =>
+      LocalSpeechState.fromJson(
+        await _sendMap('PUT', 'audio/local', <String, dynamic>{
+          'selectedId': modelId,
+        }),
+      );
+
+  /// `GET /api/v1/audio/shortcut`: the system-wide dictation shortcut.
+  Future<DictationShortcutSettings> getDictationShortcut() async =>
+      DictationShortcutSettings.fromJson(
+        _mapResponse(await _request('GET', 'audio/shortcut')),
+      );
+
+  /// `PUT /api/v1/audio/shortcut`. Turning it on where the keyboard cannot be
+  /// watched is refused with 409 and the reason.
+  Future<DictationShortcutSettings> setDictationShortcutEnabled(
+    bool enabled,
+  ) async => DictationShortcutSettings.fromJson(
+    await _sendMap('PUT', 'audio/shortcut', <String, dynamic>{
+      'enabled': enabled,
+    }),
+  );
+
+  /// `GET /api/v1/meetings/settings`: the meeting note taker's switch and
+  /// whether it can be turned on.
+  Future<MeetingNotesSettings> getMeetingNotesSettings() async =>
+      MeetingNotesSettings.fromJson(
+        _mapResponse(await _request('GET', 'meetings/settings')),
+      );
+
+  /// `PUT /api/v1/meetings/settings`. Turning it on without a usable
+  /// speech-to-text model is refused with 409 and the reason
+  /// ([EngineApiException.engineMessage]).
+  Future<MeetingNotesSettings> setMeetingNotesEnabled(bool enabled) async =>
+      MeetingNotesSettings.fromJson(
+        await _sendMap('PUT', 'meetings/settings', <String, dynamic>{
+          'enabled': enabled,
+        }),
+      );
+
+  /// `DELETE /api/v1/audio/local/{id}`: cancels a download or deletes the files.
+  Future<LocalSpeechState> removeLocalSpeech(String modelId) async =>
+      LocalSpeechState.fromJson(
+        _mapResponse(
+          await _request('DELETE', 'audio/local/${_segment(modelId)}'),
+        ),
+      );
 
   /// How much of each kind of file the engine accepts.
   Future<MediaLimits> mediaLimits() async {
@@ -814,6 +906,90 @@ final class RestEngineClient {
     await _request('POST', 'oauth/${_segment(authId)}/cancel');
   }
 
+  // --- linked accounts (connections) ----------------------------------------------------------
+
+  /// GET /api/v1/connections.
+  Future<List<ConnectionEntry>> listConnections() async =>
+      _getList('connections', ConnectionEntry.fromJson);
+
+  /// GET /api/v1/connection-providers: known services (Jira, GitHub...).
+  Future<List<ConnectionProvider>> listConnectionProviders() async =>
+      _getList('connection-providers', ConnectionProvider.fromJson);
+
+  /// POST /api/v1/connections.
+  Future<ConnectionEntry> createConnection(ConnectionRequest request) async =>
+      ConnectionEntry.fromJson(
+        await _sendMap('POST', 'connections', request.toJson()),
+      );
+
+  /// DELETE /api/v1/connections/{id}: also removes its stored credential and MCP server.
+  Future<void> deleteConnection(String id) =>
+      _delete('connections/${_segment(id)}');
+
+  /// PUT /api/v1/connections/{id}/enabled.
+  Future<ConnectionEntry> setConnectionEnabled(
+    String id, {
+    required bool enabled,
+  }) async => ConnectionEntry.fromJson(
+    await _sendMap('PUT', 'connections/${_segment(id)}/enabled', <String, dynamic>{
+      'enabled': enabled,
+    }),
+  );
+
+  /// PUT /api/v1/connections/{id}/secret. The value is stored encrypted by the engine and is
+  /// never returned; the answer is the connection's new status.
+  Future<ConnectionEntry> setConnectionSecret(
+    String id, {
+    required String secret,
+    String? username,
+  }) async => ConnectionEntry.fromJson(
+    await _sendMap('PUT', 'connections/${_segment(id)}/secret', <String, dynamic>{
+      'secret': secret,
+      'username': ?username,
+    }),
+  );
+
+  /// POST /api/v1/connections/{id}/sign-in: starts the browser sign-in of an OAuth connection.
+  Future<ToolAuthorizeResult> signInConnection(String id) async =>
+      ToolAuthorizeResult.fromJson(
+        await _sendMap(
+          'POST',
+          'connections/${_segment(id)}/sign-in',
+          <String, dynamic>{},
+        ),
+      );
+
+  /// DELETE /api/v1/connections/{id}/sign-in: forgets the stored sign-in.
+  Future<void> signOutConnection(String id) =>
+      _delete('connections/${_segment(id)}/sign-in');
+
+  /// The authenticated URL of a connection's logo; [logoPath] is [ConnectionEntry.logoUrl].
+  /// Send [token] as a bearer header when loading it.
+  Uri connectionLogoUri(String logoPath) => _baseUri.resolve(logoPath);
+
+  /// GET /api/v1/credentials/pending: credential prompts still waiting on the user.
+  Future<List<CredentialRequest>> listPendingCredentials() async =>
+      _getList('credentials/pending', CredentialRequest.fromJson);
+
+  /// POST /api/v1/credentials/{requestId}/submit. The secret goes to the engine only; it is never
+  /// part of a chat message or a tool call.
+  Future<void> submitCredential(
+    String requestId, {
+    required String secret,
+    String? username,
+  }) async {
+    await _request(
+      'POST',
+      'credentials/${_segment(requestId)}/submit',
+      body: <String, dynamic>{'secret': secret, 'username': ?username},
+    );
+  }
+
+  /// POST /api/v1/credentials/{requestId}/cancel.
+  Future<void> cancelCredential(String requestId) async {
+    await _request('POST', 'credentials/${_segment(requestId)}/cancel');
+  }
+
   Future<List<SkillEntry>> listSkills() async =>
       _getList('skills', SkillEntry.fromJson);
   Future<SkillEntry> getSkill(String uuid) async => SkillEntry.fromJson(
@@ -975,6 +1151,29 @@ final class RestEngineClient {
     );
     return value is Map ? (value['deleted'] as num?)?.toInt() ?? 0 : 0;
   }
+
+  /// `GET /api/v1/locales`: the engine's language state: `folder` (the
+  /// engine host's locales folder), `setting`, `effective` (the pack code in
+  /// use, `en` for English), `effectiveLocale` and `languages` (code, name,
+  /// nativeName, locale, version, baseVersion, keyCount).
+  Future<Map<String, dynamic>> getLocales() =>
+      _getMap('locales', authenticate: true);
+
+  /// `GET /api/v1/locales/{code}`: one language pack's JSON.
+  Future<Map<String, dynamic>> getLocale(String code) =>
+      _getMap('locales/${_segment(code)}', authenticate: true);
+
+  /// `PUT /api/v1/locales/{code}`: adds or replaces a language pack on the
+  /// engine (JSON object, at most 2 MB). Every client then picks it up.
+  Future<Map<String, dynamic>> putLocale(
+    String code,
+    Map<String, dynamic> pack,
+  ) => _sendMap('PUT', 'locales/${_segment(code)}', pack);
+
+  /// `POST /api/v1/locales/rescan`: looks in the engine's locales folder
+  /// again and returns the same state as [getLocales].
+  Future<Map<String, dynamic>> rescanLocales() =>
+      _sendMap('POST', 'locales/rescan', <String, dynamic>{});
 
   Future<void> close() async => _client.close();
 

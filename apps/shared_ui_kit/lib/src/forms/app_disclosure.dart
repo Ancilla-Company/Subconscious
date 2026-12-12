@@ -1,3 +1,4 @@
+import '../tokens/app_a11y.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 
@@ -100,7 +101,7 @@ class _AppDisclosureState extends State<AppDisclosure>
                   ),
                   AnimatedRotation(
                     turns: _expanded ? 0.5 : 0,
-                    duration: const Duration(milliseconds: 180),
+                    duration: AppA11y.motion(context, const Duration(milliseconds: 180)),
                     child: Icon(
                       FluentIcons.chevron_down_20_regular,
                       size: 16,
@@ -114,7 +115,7 @@ class _AppDisclosureState extends State<AppDisclosure>
         ),
         AnimatedSize(
           alignment: Alignment.topCenter,
-          duration: const Duration(milliseconds: 180),
+          duration: AppA11y.motion(context, const Duration(milliseconds: 180)),
           curve: Curves.easeInOut,
           child: _expanded
               ? Column(

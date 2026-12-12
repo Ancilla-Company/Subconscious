@@ -1,5 +1,7 @@
 import 'package:core_business_logic/core_business_logic.dart';
 
+import 'package:shared_ui_kit/shared_ui_kit.dart';
+
 import 'hive_runtime.dart';
 
 /// What a card button does. The widget maps these to the runtime:
@@ -53,9 +55,12 @@ EngineCardView engineCardViewFor(HiveRuntime runtime) => buildEngineCardView(
   connectedName: runtime.connectedEngineName,
 );
 
-const String _noEngineCaption = 'No engine is online.';
-const String _noEngineWaitCaption =
-    'No engine is online. This device connects as soon as one appears.';
+String get _noEngineCaption =>
+    trs('hive.engineCard.noEngine', 'No engine is online.');
+String get _noEngineWaitCaption => trs(
+  'hive.engineCard.noEngineWait',
+  'No engine is online. This device connects as soon as one appears.',
+);
 
 /// The 14-row button matrix (design 5.5 with the Section 11.1 amendments).
 ///
@@ -70,18 +75,18 @@ EngineCardView buildEngineCardView({
   required bool inHysteresis,
   String? connectedName,
 }) {
-  const CardAction cancel = CardAction(
-    'Cancel',
+  final CardAction cancel = CardAction(
+    trs('hive.engineCard.cancel', 'Cancel'),
     CardActionKind.primary,
     CardCommand.cancel,
   );
-  const CardAction pause = CardAction(
-    'Pause',
+  final CardAction pause = CardAction(
+    trs('hive.engineCard.pause', 'Pause'),
     CardActionKind.secondary,
     CardCommand.pause,
   );
   CardAction connect({required bool enabled}) => CardAction(
-    'Connect',
+    trs('hive.engineCard.connect', 'Connect'),
     CardActionKind.primary,
     CardCommand.connect,
     enabled: enabled,
@@ -90,50 +95,76 @@ EngineCardView buildEngineCardView({
   switch (engineState) {
     case EngineLinkState.connected:
       return EngineCardView(
-        title: 'Connected to ${connectedName ?? 'engine'}',
+        title: connectedName == null
+            ? trs('hive.engineCard.connectedToEngine', 'Connected to engine')
+            : trs(
+                'hive.engineCard.connectedTo',
+                'Connected to {name}',
+                args: <String, Object?>{'name': connectedName},
+              ),
         detail: connectedName == null
-            ? 'Tasks run on the connected engine by default.'
-            : 'Tasks run on $connectedName by default.',
+            ? trs(
+                'hive.engineCard.tasksRunConnected',
+                'Tasks run on the connected engine by default.',
+              )
+            : trs(
+                'hive.engineCard.tasksRunOn',
+                'Tasks run on {name} by default.',
+                args: <String, Object?>{'name': connectedName},
+              ),
         showProgress: false,
-        actions: const <CardAction>[
+        actions: <CardAction>[
           CardAction(
-            'Disconnect',
+            trs('hive.engineCard.disconnect', 'Disconnect'),
             CardActionKind.primary,
             CardCommand.disconnect,
           ),
         ],
       );
     case EngineLinkState.connecting:
-      return const EngineCardView(
-        title: 'Connecting to engine...',
-        detail: 'Setting up a secure link.',
+      return EngineCardView(
+        title: trs('hive.engineCard.connecting', 'Connecting to engine...'),
+        detail: trs('hive.engineCard.secureLink', 'Setting up a secure link.'),
         showProgress: true,
         actions: <CardAction>[cancel],
       );
     case EngineLinkState.failed:
       if (autoConnect) {
         if (hasCandidates) {
-          return const EngineCardView(
-            title: 'Could not reach the engine',
-            detail: 'Trying again automatically.',
+          return EngineCardView(
+            title: trs('hive.engineCard.unreachable', 'Could not reach the engine'),
+            detail: trs(
+              'hive.engineCard.retryingAuto',
+              'Trying again automatically.',
+            ),
             showProgress: false,
             actions: <CardAction>[
-              CardAction('Retry', CardActionKind.primary, CardCommand.retry),
+              CardAction(
+                trs('hive.engineCard.retry', 'Retry'),
+                CardActionKind.primary,
+                CardCommand.retry,
+              ),
               pause,
             ],
           );
         }
         return EngineCardView(
-          title: 'Could not reach the engine',
-          detail: 'Trying again automatically.',
+          title: trs('hive.engineCard.unreachable', 'Could not reach the engine'),
+          detail: trs(
+            'hive.engineCard.retryingAuto',
+            'Trying again automatically.',
+          ),
           showProgress: false,
           actions: <CardAction>[connect(enabled: false), pause],
           caption: _noEngineCaption,
         );
       }
       return EngineCardView(
-        title: 'Could not reach the engine',
-        detail: 'Automatic connection is off. Press Connect to resume it.',
+        title: trs('hive.engineCard.unreachable', 'Could not reach the engine'),
+        detail: trs(
+          'hive.engineCard.autoOff',
+          'Automatic connection is off. Press Connect to resume it.',
+        ),
         showProgress: false,
         actions: <CardAction>[connect(enabled: hasCandidates)],
         caption: hasCandidates ? null : _noEngineCaption,
@@ -141,40 +172,52 @@ EngineCardView buildEngineCardView({
     case EngineLinkState.disconnected:
       if (!autoConnect) {
         return EngineCardView(
-          title: 'Not connected',
-          detail: 'Automatic connection is off. Press Connect to resume it.',
+          title: trs('hive.engineCard.notConnected', 'Not connected'),
+          detail: trs(
+            'hive.engineCard.autoOff',
+            'Automatic connection is off. Press Connect to resume it.',
+          ),
           showProgress: false,
           actions: <CardAction>[connect(enabled: hasCandidates)],
           caption: hasCandidates ? null : _noEngineCaption,
         );
       }
       if (hasCandidates && choice == EngineChoiceKind.pick) {
-        return const EngineCardView(
-          title: 'Choose an engine',
-          detail: 'Several engines are online. Pick one below to connect.',
+        return EngineCardView(
+          title: trs('hive.engineCard.choose', 'Choose an engine'),
+          detail: trs(
+            'hive.engineCard.chooseDetail',
+            'Several engines are online. Pick one below to connect.',
+          ),
           showProgress: false,
           actions: <CardAction>[pause],
         );
       }
       if (hasCandidates) {
-        return const EngineCardView(
-          title: 'Connecting to engine...',
-          detail: 'Setting up a secure link.',
+        return EngineCardView(
+          title: trs('hive.engineCard.connecting', 'Connecting to engine...'),
+          detail: trs('hive.engineCard.secureLink', 'Setting up a secure link.'),
           showProgress: true,
           actions: <CardAction>[cancel],
         );
       }
       if (inHysteresis) {
-        return const EngineCardView(
-          title: 'Reconnecting to engine...',
-          detail: 'The engine went quiet. Waiting a moment before giving up.',
+        return EngineCardView(
+          title: trs('hive.engineCard.reconnecting', 'Reconnecting to engine...'),
+          detail: trs(
+            'hive.engineCard.wentQuiet',
+            'The engine went quiet. Waiting a moment before giving up.',
+          ),
           showProgress: true,
           actions: <CardAction>[cancel],
         );
       }
       return EngineCardView(
-        title: 'No engine online',
-        detail: 'Start Subconscious on your computer.',
+        title: trs('hive.engineCard.noneOnline', 'No engine online'),
+        detail: trs(
+          'hive.engineCard.startOnComputer',
+          'Start Subconscious on your computer.',
+        ),
         showProgress: false,
         actions: <CardAction>[connect(enabled: false)],
         caption: _noEngineWaitCaption,

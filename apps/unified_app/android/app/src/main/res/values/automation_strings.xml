@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="automation_service_label">Subconscious AI device control</string>
+    <string name="automation_service_summary">Lets the Subconscious AI agent read the screen and tap or type for you, only while you have allowed a control session.</string>
+    <string name="automation_service_description">This is an AI agent, not an assistive tool. When you turn it on and later grant a control session, the Subconscious AI agent can read what is on the screen (text in password fields and in apps that mark content as sensitive is hidden from it), take screenshots, and tap, swipe, type and press system keys on your behalf. Nothing happens until you allow a session in Subconscious. A small floating bar shows while a session is active, and you can pause or stop it there at any time.</string>
+    <string name="automation_island_pause">Pause</string>
+    <string name="automation_island_resume">Resume</string>
+    <string name="automation_island_stop">Stop</string>
+    <string name="automation_island_collapse">Collapse</string>
+    <string name="automation_island_expand">Expand the agent control bar</string>
+    <string name="automation_island_working">Agent is working</string>
+    <string name="automation_island_idle">Agent is idle</string>
+    <string name="automation_island_paused">Paused</string>
+    <string name="automation_island_ready">Ready</string>
+    <string name="automation_consent_channel">Agent requests</string>
+    <string name="automation_consent_title">Allow device control?</string>
+    <string name="automation_consent_text">Subconscious wants to control this device. Tap to review.</string>
+</resources>

@@ -15,6 +15,8 @@ const Map<String, String> _bespokeInputs = <String, String>{
       'the chat composer is a bespoke chat control, not a form field',
   'features/editor/presentation/source_editor.dart':
       'the document editor surface',
+  'features/editor/presentation/code_editor_surface.dart':
+      'the document editor surface, for code',
 };
 
 final RegExp _rawInput = RegExp(
@@ -62,6 +64,37 @@ void main() {
     }
   });
 
+  group('tappables have semantics', () {
+    test('no new InkWell/GestureDetector without a Semantics wrapper', () {
+      final List<String> problems = <String>[];
+      for (final (String relative, List<String> lines) in _featureFiles()) {
+        if (_tappableWithoutSemantics.containsKey(relative)) continue;
+        for (final String hit in _unlabelledTappables(lines)) {
+          problems.add('$relative:$hit');
+        }
+      }
+      expect(
+        problems,
+        isEmpty,
+        reason:
+            'Wrap the tappable in Semantics(label: ..., button: true) or use '
+            'a kit widget (AppIconButton, AppListRow).\n${problems.join('\n')}',
+      );
+    });
+
+    test('every allowlisted file still has an unlabelled tappable', () {
+      for (final String relative in _tappableWithoutSemantics.keys) {
+        final File file = File('lib/$relative');
+        expect(file.existsSync(), isTrue, reason: '$relative was removed');
+        expect(
+          _unlabelledTappables(file.readAsLinesSync()),
+          isNotEmpty,
+          reason: '$relative is now labelled; remove it from the allowlist',
+        );
+      }
+    });
+  });
+
   group('feature code uses kit widgets, not raw Material surfaces', () {
     for (final _Ban ban in _bans) {
       test('${ban.name}: no new use outside the allowlist', () {
@@ -98,6 +131,46 @@ void main() {
       });
     }
   });
+}
+
+/// A tappable `InkWell` / `InkResponse` / `GestureDetector` is invisible to a
+/// screen reader unless it has a `Semantics` (or `MergeSemantics`) ancestor
+/// that names it and gives it an action. Prefer a kit widget (`AppIconButton`,
+/// `AppListRow`, ...), which has that built in.
+final RegExp _tappable = RegExp(
+  r'(?<![A-Za-z])(InkWell|InkResponse|GestureDetector)\s*\(',
+);
+
+/// How many lines above a tappable a `Semantics(` still counts as its wrapper.
+const int _semanticsWindow = 25;
+
+final RegExp _semanticsWrapper = RegExp(
+  r'(?<![A-Za-z])(Semantics|MergeSemantics|ExcludeSemantics|BlockSemantics)\s*\(',
+);
+
+/// Files with a tappable that has no nearby Semantics wrapper. A ratchet: do
+/// not add to it. Wrap the tappable in Semantics (label, button: true), or move
+/// to a kit widget, then delete the entry; the second test fails when an entry
+/// is no longer needed.
+const Map<String, String> _tappableWithoutSemantics = <String, String>{
+  'features/context/presentation/context_panel.dart':
+      'secondary-tap (context menu) on empty file-tree space; keyboard route exists via the Context Menu key',
+  'features/meeting_island/island_view.dart':
+      'island drag surface; needs a move semantics action',
+};
+
+List<String> _unlabelledTappables(List<String> lines) {
+  final List<String> found = <String>[];
+  for (int i = 0; i < lines.length; i++) {
+    final String line = lines[i];
+    if (line.trimLeft().startsWith('//') || !_tappable.hasMatch(line)) continue;
+    final int from = i - _semanticsWindow < 0 ? 0 : i - _semanticsWindow;
+    final bool wrapped = lines
+        .sublist(from, i + 1)
+        .any((String above) => _semanticsWrapper.hasMatch(above));
+    if (!wrapped) found.add('${i + 1}: ${line.trim()}');
+  }
+  return found;
 }
 
 /// Every Dart file under `lib/` as (path relative to lib, lines).

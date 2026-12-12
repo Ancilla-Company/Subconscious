@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:shared_ui_kit/shared_ui_kit.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -106,6 +107,33 @@ final class _MarkdownPreviewState extends State<MarkdownPreview> {
     super.dispose();
   }
 
+  /// The link that has keyboard focus, drawn highlighted.
+  md.Element? _focusedLink;
+
+  void _linkFocusChanged(md.Element link, bool focused) {
+    if (focused) {
+      if (_focusedLink == link) return;
+      _focusedLink = link;
+    } else if (_focusedLink == link) {
+      _focusedLink = null;
+    } else {
+      return;
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// The keyboard stop in front of a link: Tab reaches it, Enter or Space
+  /// opens the link.
+  InlineSpan _anchorFor(md.Element link, String label) => WidgetSpan(
+    alignment: PlaceholderAlignment.middle,
+    child: _LinkAnchor(
+      label: label,
+      uri: Uri.tryParse(link.attributes['href']?.trim() ?? ''),
+      onOpen: () => unawaited(_open(link)),
+      onFocusChanged: (bool focused) => _linkFocusChanged(link, focused),
+    ),
+  );
+
   TapGestureRecognizer _recognizerFor(md.Element link) {
     return _links.putIfAbsent(
       link,
@@ -122,7 +150,10 @@ final class _MarkdownPreviewState extends State<MarkdownPreview> {
             uri.scheme == 'mailto')) {
       showAppSnack(
         context,
-        'Only web and email links open from the preview.',
+        context.tr(
+          'editor.preview.linkBlocked',
+          'Only web and email links open from the preview.',
+        ),
         duration: const Duration(seconds: 3),
       );
       return;
@@ -133,7 +164,7 @@ final class _MarkdownPreviewState extends State<MarkdownPreview> {
       if (!mounted) return;
       showAppSnack(
         context,
-        "Couldn't open that link.",
+        context.tr('editor.preview.linkFailed', "Couldn't open that link."),
         isError: true,
         duration: const Duration(seconds: 3),
       );
@@ -143,13 +174,19 @@ final class _MarkdownPreviewState extends State<MarkdownPreview> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    // Rebuild when the language changes: the renderer's accessibility labels
+    // are read with trs, which does not subscribe.
+    AppStringsScope.maybeOf(context);
     if (_tooLarge && widget.embedded) return Text(widget.text);
     if (_tooLarge) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
-            'This file is too large to preview. Edit it as text instead.',
+            context.tr(
+              'editor.preview.tooLarge',
+              'This file is too large to preview. Edit it as text instead.',
+            ),
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -159,7 +196,12 @@ final class _MarkdownPreviewState extends State<MarkdownPreview> {
       );
     }
     final _Styles styles = _Styles.of(theme);
-    final _Renderer renderer = _Renderer(styles, _recognizerFor);
+    final _Renderer renderer = _Renderer(
+      styles,
+      _recognizerFor,
+      anchorFor: _anchorFor,
+      focusedLink: _focusedLink,
+    );
     final List<Widget> blocks = renderer.blocks(_nodes);
     if (widget.embedded) {
       // The host provides the SelectionArea so selection can span messages.
@@ -177,6 +219,29 @@ final class _MarkdownPreviewState extends State<MarkdownPreview> {
       ),
     );
   }
+}
+
+/// A link recognizer that does nothing, for inline text that is drawn inside
+/// something that handles taps itself, such as a table cell in the editor.
+final TapGestureRecognizer _inertLink = TapGestureRecognizer();
+
+/// The spans for one line of inline markdown, drawn the way the preview draws
+/// it: emphasis, code, links and strikethrough are applied and images become
+/// placeholders. Links are shown but do not open.
+List<InlineSpan> markdownInlineSpans(
+  String source,
+  ThemeData theme, {
+  TextStyle? base,
+}) {
+  final _Styles styles = _Styles.of(theme);
+  final md.Document document = md.Document(
+    extensionSet: md.ExtensionSet.gitHubFlavored,
+    encodeHtml: false,
+  );
+  return _Renderer(
+    styles,
+    (md.Element link) => _inertLink,
+  ).inline(document.parseInline(source), base ?? styles.body);
 }
 
 /// The text styles and colours the preview draws with.
@@ -257,11 +322,67 @@ bool _isInline(md.Node node) =>
 
 final RegExp _rawTag = RegExp(r'(<[A-Za-z/!][^>\n]*>)');
 
+/// A zero-size keyboard stop placed in front of a link's text. A text span
+/// cannot take focus, so this is what makes a link reachable with Tab.
+final class _LinkAnchor extends StatelessWidget {
+  const _LinkAnchor({
+    required this.label,
+    required this.uri,
+    required this.onOpen,
+    required this.onFocusChanged,
+  });
+
+  final String label;
+  final Uri? uri;
+  final VoidCallback onOpen;
+  final ValueChanged<bool> onFocusChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      onFocusChange: onFocusChanged,
+      onKeyEvent: (FocusNode node, KeyEvent event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+            event.logicalKey == LogicalKeyboardKey.space) {
+          onOpen();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Semantics(
+        link: true,
+        linkUrl: uri,
+        label: label.isEmpty
+            ? context.tr('editor.preview.link', 'Link')
+            : context.tr(
+                'editor.preview.linkNamed',
+                'Link: {label}',
+                args: <String, Object?>{'label': label},
+              ),
+        onTap: onOpen,
+        child: const SizedBox.square(dimension: 1),
+      ),
+    );
+  }
+}
+
 final class _Renderer {
-  _Renderer(this.styles, this.recognizerFor);
+  _Renderer(
+    this.styles,
+    this.recognizerFor, {
+    this.anchorFor,
+    this.focusedLink,
+  });
 
   final _Styles styles;
   final TapGestureRecognizer Function(md.Element link) recognizerFor;
+
+  /// Builds the keyboard stop for a link; null where links are inert.
+  final InlineSpan Function(md.Element link, String label)? anchorFor;
+  final md.Element? focusedLink;
+
 
   /// Turns a sequence of sibling nodes into block widgets, wrapping runs of
   /// inline nodes into paragraphs.
@@ -307,7 +428,11 @@ final class _Renderer {
       case 'h6':
         final int level = int.parse(element.tag.substring(1));
         final TextStyle style = styles.headings[level];
-        return Padding(
+        return Semantics(
+          container: true,
+          header: true,
+          headingLevel: level,
+          child: Padding(
           padding: EdgeInsets.only(top: level <= 2 ? 12 : 8, bottom: 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -328,6 +453,7 @@ final class _Renderer {
                 ),
             ],
           ),
+          ),
         );
       case 'p':
         return Padding(
@@ -337,7 +463,10 @@ final class _Renderer {
           ),
         );
       case 'blockquote':
-        return Container(
+        return Semantics(
+          container: true,
+          label: trs('editor.preview.quote', 'Quote'),
+          child: Container(
           margin: const EdgeInsets.only(bottom: 12),
           padding: const EdgeInsets.only(left: 14),
           decoration: BoxDecoration(
@@ -351,6 +480,7 @@ final class _Renderer {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: blocks(element.children),
             ),
+          ),
           ),
         );
       case 'pre':
@@ -391,7 +521,16 @@ final class _Renderer {
         languageClass != null && languageClass.startsWith('language-')
         ? languageClass.substring('language-'.length)
         : '';
-    return Container(
+    return Semantics(
+      container: true,
+      label: language.isEmpty
+          ? trs('editor.preview.codeBlock', 'Code block')
+          : trs(
+              'editor.preview.codeBlockLang',
+              'Code block, {language}',
+              args: <String, Object?>{'language': language},
+            ),
+      child: Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -405,10 +544,13 @@ final class _Renderer {
           if (language.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: Text(
-                language,
-                style: styles.dim.copyWith(
-                  fontSize: (styles.body.fontSize ?? 14) * 0.8,
+              // The block's label already names the language.
+              child: ExcludeSemantics(
+                child: Text(
+                  language,
+                  style: styles.dim.copyWith(
+                    fontSize: (styles.body.fontSize ?? 14) * 0.8,
+                  ),
                 ),
               ),
             ),
@@ -417,6 +559,7 @@ final class _Renderer {
             child: Text(text, style: styles.mono),
           ),
         ],
+      ),
       ),
     );
   }
@@ -567,7 +710,7 @@ final class _Renderer {
           children: <Widget>[
             for (int column = 0; column < columns; column++)
               if (column < row.length)
-                _cell(row[column], header)
+                _cell(row[column], header, rowIndex + 1, column + 1)
               else
                 const SizedBox.shrink(),
           ],
@@ -576,18 +719,45 @@ final class _Renderer {
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Table(
-          defaultColumnWidth: const IntrinsicColumnWidth(),
-          border: TableBorder.all(color: styles.colors.outlineVariant),
-          children: tableRows,
+      child: Semantics(
+        container: true,
+        label: trs(
+          'editor.preview.table',
+          'Table, {rows}, {columns}',
+          args: <String, Object?>{
+            'rows': rows.length == 1
+                ? trs('editor.preview.oneRow', '{n} row', args: <String, Object?>{'n': 1})
+                : trs(
+                    'editor.preview.manyRows',
+                    '{n} rows',
+                    args: <String, Object?>{'n': rows.length},
+                  ),
+            'columns': columns == 1
+                ? trs(
+                    'editor.preview.oneColumn',
+                    '{n} column',
+                    args: <String, Object?>{'n': 1},
+                  )
+                : trs(
+                    'editor.preview.manyColumns',
+                    '{n} columns',
+                    args: <String, Object?>{'n': columns},
+                  ),
+          },
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Table(
+            defaultColumnWidth: const IntrinsicColumnWidth(),
+            border: TableBorder.all(color: styles.colors.outlineVariant),
+            children: tableRows,
+          ),
         ),
       ),
     );
   }
 
-  Widget _cell(md.Element cell, bool header) {
+  Widget _cell(md.Element cell, bool header, int row, int column) {
     final String style = cell.attributes['style'] ?? '';
     final String align = cell.attributes['align'] ?? '';
     final TextAlign textAlign = style.contains('right') || align == 'right'
@@ -598,11 +768,26 @@ final class _Renderer {
     final TextStyle base = header
         ? styles.body.copyWith(fontWeight: FontWeight.w700)
         : styles.body;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      child: Text.rich(
-        TextSpan(children: inline(cell.children, base), style: base),
-        textAlign: textAlign,
+    return Semantics(
+      container: true,
+      header: header,
+      hint: header
+          ? trs(
+              'editor.preview.columnHeader',
+              'Column {column} header',
+              args: <String, Object?>{'column': column},
+            )
+          : trs(
+              'editor.preview.cell',
+              'Row {row}, column {column}',
+              args: <String, Object?>{'row': row, 'column': column},
+            ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Text.rich(
+          TextSpan(children: inline(cell.children, base), style: base),
+          textAlign: textAlign,
+        ),
       ),
     );
   }
@@ -694,6 +879,10 @@ final class _Renderer {
           );
         case 'a':
           final String? href = node.attributes['href'];
+          final InlineSpan Function(md.Element, String)? anchor = anchorFor;
+          if (href != null && anchor != null) {
+            spans.add(anchor(node, node.textContent));
+          }
           spans.add(
             TextSpan(
               style: href == null
@@ -702,6 +891,9 @@ final class _Renderer {
                       color: styles.colors.primary,
                       decoration: TextDecoration.underline,
                       decorationColor: styles.colors.primary,
+                      backgroundColor: identical(node, focusedLink)
+                          ? styles.colors.primary.withValues(alpha: 0.18)
+                          : null,
                     ),
               children: inline(
                 node.children,
@@ -719,16 +911,24 @@ final class _Renderer {
           spans.add(
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
-              child: Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: Icon(
-                  checked
-                      ? FluentIcons.checkbox_checked_20_filled
-                      : FluentIcons.checkbox_unchecked_20_regular,
-                  size: 18,
-                  color: checked
-                      ? styles.colors.primary
-                      : styles.colors.onSurfaceVariant,
+              child: Semantics(
+                // The item's own text, next to the box, names it: the node
+                // merges with that text, so no label here (it would be read
+                // twice).
+                checked: checked,
+                readOnly: true,
+                excludeSemantics: true,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Icon(
+                    checked
+                        ? FluentIcons.checkbox_checked_20_filled
+                        : FluentIcons.checkbox_unchecked_20_regular,
+                    size: 18,
+                    color: checked
+                        ? styles.colors.primary
+                        : styles.colors.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),
@@ -769,8 +969,18 @@ final class _Renderer {
     final String source = image.attributes['src'] ?? '';
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
-      child: Tooltip(
-        message: source.isEmpty ? 'Image' : source,
+      child: Semantics(
+        image: true,
+        label: alt.isEmpty
+            ? trs('editor.preview.image', 'Image')
+            : trs(
+                'editor.preview.imageNamed',
+                'Image: {alt}',
+                args: <String, Object?>{'alt': alt},
+              ),
+        excludeSemantics: true,
+        child: Tooltip(
+        message: source.isEmpty ? trs('editor.preview.image', 'Image') : source,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
           decoration: BoxDecoration(
@@ -788,7 +998,11 @@ final class _Renderer {
               const SizedBox(width: 4),
               Flexible(
                 child: Text(
-                  alt.isEmpty ? (source.isEmpty ? 'Image' : source) : alt,
+                  alt.isEmpty
+                      ? (source.isEmpty
+                            ? trs('editor.preview.image', 'Image')
+                            : source)
+                      : alt,
                   overflow: TextOverflow.ellipsis,
                   style: styles.dim,
                 ),
@@ -796,6 +1010,7 @@ final class _Renderer {
             ],
           ),
         ),
+      ),
       ),
     );
   }

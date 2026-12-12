@@ -132,8 +132,8 @@ final class HiveRuntime extends ChangeNotifier implements ExecutorDirectory {
   Object? error;
   List<NodeView> nodes = const <NodeView>[];
 
-  /// Clients connected to the engine this app talks to, offered as run-on
-  /// targets in the composer. Read from the engine's hive snapshot.
+  /// Clients connected to the engine this app talks to; the composer lists the ones
+  /// an agent can act through. Read from the engine's hive snapshot.
   List<ConnectedClient> connectedClients = const <ConnectedClient>[];
   bool _restored = false;
 
@@ -700,19 +700,15 @@ final class HiveRuntime extends ChangeNotifier implements ExecutorDirectory {
           platform: v.node.platform,
           tier: v.tier,
         ),
-    // Connected clients: the model still runs on the engine, but these answer
-    // the turn's client-specific tool calls (e.g. a browser extension's tools).
-    for (final ConnectedClient c in connectedClients)
-      ExecutorOption(clientId: c.id, name: c.name, platform: c.type),
   ];
 
+  /// Connected clients the agent can act through on its own: the engine offers
+  /// their registered tools to every run, so nobody chooses one.
   @override
-  String? clientNameOf(String clientId) {
-    for (final ConnectedClient c in connectedClients) {
-      if (c.id == clientId) return c.name;
-    }
-    return null;
-  }
+  List<ConnectedClient> get actingClients => <ConnectedClient>[
+    for (final ConnectedClient c in connectedClients)
+      if (c.canAct) c,
+  ];
 
   @override
   void applyConnectedClients(List<ConnectedClient> clients) {

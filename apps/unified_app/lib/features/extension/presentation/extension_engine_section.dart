@@ -42,11 +42,13 @@ final class _ExtensionEngineSectionState extends State<ExtensionEngineSection> {
     animation: widget.controller,
     builder: (BuildContext context, Widget? child) {
       final ExtensionPairingController controller = widget.controller;
-      final ThemeData theme = Theme.of(context);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text('Engine', style: theme.textTheme.titleMedium),
+          AppSectionHeading(
+            title: context.tr('extension.engine.heading', 'Engine'),
+            topSpace: 0,
+          ),
           const SizedBox(height: 8),
           AppCard(
             padding: const EdgeInsets.all(16),
@@ -68,11 +70,17 @@ final class _ExtensionEngineSectionState extends State<ExtensionEngineSection> {
               onPressed: () => setState(() => _advanced = !_advanced),
               child: Text(
                 _advanced
-                    ? 'Hide: paste joining token'
-                    : 'Advanced: paste joining token',
+                    ? context.tr(
+                        'extension.engine.hideAdvanced',
+                        'Hide: paste joining token',
+                      )
+                    : context.tr(
+                        'extension.engine.showAdvanced',
+                        'Advanced: paste joining token',
+                      ),
               ),
             ),
-            if (_advanced) _advancedForm(controller),
+            if (_advanced) _advancedForm(context, controller),
           ],
         ],
       );
@@ -86,23 +94,38 @@ final class _ExtensionEngineSectionState extends State<ExtensionEngineSection> {
     switch (controller.status) {
       case ExtensionEngineStatus.idle:
       case ExtensionEngineStatus.searching:
-        return const <Widget>[
-          Text('Looking for an engine on this computer...'),
+        return <Widget>[
+          Text(
+            context.tr(
+              'extension.engine.searching',
+              'Looking for an engine on this computer...',
+            ),
+          ),
         ];
       case ExtensionEngineStatus.pairing:
-        return const <Widget>[Text('Pairing this browser...')];
+        return <Widget>[
+          Text(context.tr('extension.engine.pairing', 'Pairing this browser...')),
+        ];
       case ExtensionEngineStatus.found:
         return <Widget>[
           Text(
-            'Engine found at ${controller.engine?.url.authority}. Pair this '
-            'browser to use its tools and your workspaces.',
+            context.tr(
+              'extension.engine.found',
+              'Engine found at {authority}. Pair this browser to use its '
+                  'tools and your workspaces.',
+              args: <String, Object?>{
+                'authority': controller.engine?.url.authority,
+              },
+            ),
           ),
           const SizedBox(height: 12),
           AppButtonRow(
             children: <Widget>[
               FilledButton(
                 onPressed: controller.pair,
-                child: const Text('Pair this browser'),
+                child: Text(
+                  context.tr('extension.engine.pair', 'Pair this browser'),
+                ),
               ),
             ],
           ),
@@ -110,30 +133,43 @@ final class _ExtensionEngineSectionState extends State<ExtensionEngineSection> {
       case ExtensionEngineStatus.paired:
         return <Widget>[
           Text(
-            'Paired with ${controller.connection?.engineUrl ?? 'the engine'}.',
+            context.tr(
+              'extension.engine.pairedWith',
+              'Paired with {engine}.',
+              args: <String, Object?>{
+                'engine':
+                    controller.connection?.engineUrl ??
+                    context.tr('extension.engine.theEngine', 'the engine'),
+              },
+            ),
           ),
           const SizedBox(height: 12),
           AppButtonRow(
             children: <Widget>[
               OutlinedButton(
                 onPressed: controller.unpair,
-                child: const Text('Unpair'),
+                child: Text(context.tr('extension.engine.unpair', 'Unpair')),
               ),
             ],
           ),
         ];
       case ExtensionEngineStatus.notFound:
         return <Widget>[
-          const Text(
-            'No engine found on this computer. Remote engines connect '
-            'automatically through your account.',
+          Text(
+            context.tr(
+              'extension.engine.notFound',
+              'No engine found on this computer. Remote engines connect '
+                  'automatically through your account.',
+            ),
           ),
           const SizedBox(height: 12),
           AppButtonRow(
             children: <Widget>[
               OutlinedButton(
                 onPressed: controller.refresh,
-                child: const Text('Search again'),
+                child: Text(
+                  context.tr('extension.engine.searchAgain', 'Search again'),
+                ),
               ),
             ],
           ),
@@ -141,18 +177,21 @@ final class _ExtensionEngineSectionState extends State<ExtensionEngineSection> {
     }
   }
 
-  Widget _advancedForm(ExtensionPairingController controller) => Column(
+  Widget _advancedForm(
+    BuildContext context,
+    ExtensionPairingController controller,
+  ) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: <Widget>[
       AppTextField(
-        label: 'Engine address',
+        label: context.tr('extension.engine.address', 'Engine address'),
         controller: _url,
         keyboardType: TextInputType.url,
         autocorrect: false,
       ),
       const SizedBox(height: 12),
       AppTextField(
-        label: 'Joining token',
+        label: context.tr('extension.engine.token', 'Joining token'),
         controller: _token,
         obscureText: true,
         autocorrect: false,
@@ -164,7 +203,7 @@ final class _ExtensionEngineSectionState extends State<ExtensionEngineSection> {
           FilledButton(
             onPressed: () =>
                 controller.connectWithToken(url: _url.text, token: _token.text),
-            child: const Text('Connect'),
+            child: Text(context.tr('extension.engine.connect', 'Connect')),
           ),
         ],
       ),

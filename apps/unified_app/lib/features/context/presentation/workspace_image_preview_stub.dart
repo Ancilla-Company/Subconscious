@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:shared_ui_kit/shared_ui_kit.dart';
 
 final class WorkspaceImagePreview extends StatelessWidget {
   const WorkspaceImagePreview({
@@ -13,7 +14,12 @@ final class WorkspaceImagePreview extends StatelessWidget {
   final bool isSvg;
 
   @override
-  Widget build(BuildContext context) => const Center(
-    child: Text('Native image previews are unavailable on this platform.'),
+  Widget build(BuildContext context) => Center(
+    child: Text(
+      context.tr(
+        'context.preview.imageUnavailable',
+        'Native image previews are unavailable on this platform.',
+      ),
+    ),
   );
 }

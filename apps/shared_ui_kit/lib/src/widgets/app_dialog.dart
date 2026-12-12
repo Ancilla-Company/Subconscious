@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../forms/app_form_theme.dart';
 import '../forms/app_form_widgets.dart';
+import '../l10n/app_strings.dart';
 
 /// A dialog in the app's style: an [AppSectionHeading] [title], the [content],
 /// and the [actions] in an [AppButtonRow]. Put plain `FilledButton`,
@@ -27,7 +28,7 @@ final class AppDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: title == null ? null : AppSectionHeading(title: title!),
+    title: title == null ? null : AppSectionHeading(title: title!, level: 1),
     content: content == null ? null : SizedBox(width: width, child: content),
     scrollable: true,
     actions: actions.isEmpty ? null : <Widget>[AppButtonRow(children: actions)],
@@ -60,8 +61,8 @@ final class AppConfirmDialog extends StatelessWidget {
   const AppConfirmDialog({
     required this.title,
     required this.message,
-    this.confirmLabel = 'OK',
-    this.cancelLabel = 'Cancel',
+    this.confirmLabel,
+    this.cancelLabel,
     this.destructive = false,
     this.width = 380,
     super.key,
@@ -69,8 +70,9 @@ final class AppConfirmDialog extends StatelessWidget {
 
   final String title;
   final String message;
-  final String confirmLabel;
-  final String cancelLabel;
+  /// Button texts; null uses the translated "OK" and "Cancel".
+  final String? confirmLabel;
+  final String? cancelLabel;
   final bool destructive;
   final double? width;
 
@@ -84,7 +86,7 @@ final class AppConfirmDialog extends StatelessWidget {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: Text(cancelLabel),
+          child: Text(cancelLabel ?? context.tr('kit.cancel', 'Cancel')),
         ),
         FilledButton(
           style: destructive
@@ -94,7 +96,7 @@ final class AppConfirmDialog extends StatelessWidget {
                 )
               : null,
           onPressed: () => Navigator.of(context).pop(true),
-          child: Text(confirmLabel),
+          child: Text(confirmLabel ?? context.tr('kit.ok', 'OK')),
         ),
       ],
     );
@@ -107,8 +109,8 @@ Future<bool> showAppConfirmDialog({
   required BuildContext context,
   required String title,
   required String message,
-  String confirmLabel = 'OK',
-  String cancelLabel = 'Cancel',
+  String? confirmLabel,
+  String? cancelLabel,
   bool destructive = false,
 }) async =>
     await showAppDialog<bool>(

@@ -106,6 +106,7 @@ class GraphEngine:
 
         ``state["agent_instructions"]``, when set, is added to the prompt of every answering
         node (``stream`` true), so an agent's instructions apply whatever graph it runs.
+        A tool failure never stops the graph (see the DESIGN RULE in agents.py).
         """
         compiled = graph or self.foreground
         run_id = str(uuid4())
@@ -227,8 +228,8 @@ class GraphEngine:
                 status = "ABORTED"
                 raise
             except Exception as exc:
-                # One failed tool node must not abort the whole graph: record the failure
-                # and hand a structured error to the next node so the run continues.
+                # A tool can never stop the graph (DESIGN RULE in agents.py): record the
+                # failure and hand a structured error to the next node so the run continues.
                 _LOG.warning("graph_engine.GraphEngine.execute_tool: tool node %r failed; "
                              "continuing the graph with an error result", node.tool, exc_info=True)
                 status = "FAILED"

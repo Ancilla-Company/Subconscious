@@ -1,3 +1,5 @@
+import '../l10n/app_strings.dart';
+import '../tokens/app_a11y.dart';
 import 'package:flutter/material.dart';
 
 import '../tokens/app_colors.dart';
@@ -38,6 +40,7 @@ final class AppActivityCard extends StatefulWidget {
     this.meta,
     this.child,
     this.initiallyExpanded = false,
+    this.actions = const <Widget>[],
     super.key,
   });
 
@@ -62,6 +65,11 @@ final class AppActivityCard extends StatefulWidget {
   final Widget? child;
   final bool initiallyExpanded;
 
+  /// Controls at the right of the header, just left of the chevron, such as
+  /// a small `AppIconButton` ("Show changes"). They are separate controls,
+  /// not part of the tap that opens the card.
+  final List<Widget> actions;
+
   @override
   State<AppActivityCard> createState() => _AppActivityCardState();
 }
@@ -69,7 +77,30 @@ final class AppActivityCard extends StatefulWidget {
 final class _AppActivityCardState extends State<AppActivityCard> {
   late bool _open = widget.initiallyExpanded;
 
-  String get _stateLabel => widget.stateLabel ?? widget.state.name;
+  String _stateLabelOf(BuildContext context) =>
+      widget.stateLabel ??
+      switch (widget.state) {
+        AppActivityState.waiting => context.tr(
+          'kit.activity.state.waiting',
+          'waiting',
+        ),
+        AppActivityState.running => context.tr(
+          'kit.activity.state.running',
+          'running',
+        ),
+        AppActivityState.success => context.tr(
+          'kit.activity.state.success',
+          'success',
+        ),
+        AppActivityState.failure => context.tr(
+          'kit.activity.state.failure',
+          'failure',
+        ),
+        AppActivityState.stopped => context.tr(
+          'kit.activity.state.stopped',
+          'stopped',
+        ),
+      };
 
   Widget _stateIcon(ColorScheme colors) {
     const double size = 16;
@@ -79,10 +110,13 @@ final class _AppActivityCardState extends State<AppActivityCard> {
         size: size,
         color: AppColors.statusConnecting,
       ),
-      AppActivityState.running => const SizedBox.square(
-        dimension: 14,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      ),
+      AppActivityState.running =>
+        AppA11y.reduceMotion(context)
+        ? const Icon(Icons.hourglass_top, size: 14)
+        : const SizedBox.square(
+            dimension: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
       AppActivityState.success => Icon(
         Icons.check_circle_outline,
         size: size,
@@ -106,13 +140,25 @@ final class _AppActivityCardState extends State<AppActivityCard> {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
     final bool expandable = widget.child != null;
+    final String stateLabel = _stateLabelOf(context);
+    final String semanticLabel = context.tr(
+      'kit.activity.semantics',
+      '{title}, {state}',
+      args: <String, Object?>{'title': widget.title, 'state': stateLabel},
+    );
+    final Widget chevron = Icon(
+      _open ? Icons.expand_less : Icons.expand_more,
+      size: 18,
+      color: colors.onSurfaceVariant,
+    );
+    final bool hasActions = widget.actions.isNotEmpty;
     final Widget header = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 36),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: EdgeInsets.fromLTRB(10, 6, hasActions ? 6 : 10, 6),
         child: Row(
           children: <Widget>[
-            Tooltip(message: _stateLabel, child: _stateIcon(colors)),
+            Tooltip(message: stateLabel, child: _stateIcon(colors)),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -149,18 +195,57 @@ final class _AppActivityCardState extends State<AppActivityCard> {
                 ),
               ),
             ],
-            if (expandable) ...<Widget>[
+            if (expandable && !hasActions) ...<Widget>[
               AppSpacing.controlGap,
-              Icon(
-                _open ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-                color: colors.onSurfaceVariant,
-              ),
+              chevron,
             ],
           ],
         ),
       ),
     );
+    final Widget headerControl = expandable
+        ? Semantics(
+            button: true,
+            expanded: _open,
+            label: semanticLabel,
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: () => setState(() => _open = !_open),
+              child: header,
+            ),
+          )
+        : Semantics(
+            label: semanticLabel,
+            excludeSemantics: true,
+            child: header,
+          );
+    // With actions the header line is split: the summary (which opens the
+    // card), then the actions as their own controls, then the chevron, so the
+    // actions stay reachable for screen readers and keyboards.
+    final Widget headerRow = !hasActions
+        ? headerControl
+        : Row(
+            children: <Widget>[
+              Expanded(child: headerControl),
+              for (final Widget action in widget.actions) ...<Widget>[
+                action,
+                const SizedBox(width: 2),
+              ],
+              if (expandable)
+                ExcludeSemantics(
+                  child: InkWell(
+                    borderRadius: AppRadii.standard,
+                    onTap: () => setState(() => _open = !_open),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 9, 10, 9),
+                      child: chevron,
+                    ),
+                  ),
+                )
+              else
+                const SizedBox(width: 8),
+            ],
+          );
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surfaceContainerLow,
@@ -171,25 +256,9 @@ final class _AppActivityCardState extends State<AppActivityCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            if (expandable)
-              Semantics(
-                button: true,
-                expanded: _open,
-                label: '${widget.title}, $_stateLabel',
-                excludeSemantics: true,
-                child: InkWell(
-                  onTap: () => setState(() => _open = !_open),
-                  child: header,
-                ),
-              )
-            else
-              Semantics(
-                label: '${widget.title}, $_stateLabel',
-                excludeSemantics: true,
-                child: header,
-              ),
+            headerRow,
             AnimatedSize(
-              duration: const Duration(milliseconds: 180),
+              duration: AppA11y.motion(context, const Duration(milliseconds: 180)),
               alignment: Alignment.topCenter,
               child: expandable && _open
                   ? Padding(
