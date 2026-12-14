@@ -41,15 +41,21 @@ jobs:
         shell: pwsh
         run: |
           if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "version must look like v1.2.3" }
-          # The release run is the successful release.yml run for the commit the tag points at.
+          # The release run is a release.yml run for the commit the tag points at. Its overall result
+          # can be "cancelled" or "failure" because the best-effort Linux/macOS jobs are allowed to
+          # fail, so do not filter on the run result: take the first run that has the MSIX artifact.
           $sha = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:TAG" --jq .sha
           if ($LASTEXITCODE -ne 0) { throw "Release tag $env:TAG not found" }
-          $run = gh run list --repo $env:GITHUB_REPOSITORY --workflow release.yml --commit $sha `
-            --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (-not $run) { throw "No successful release.yml run found for $env:TAG ($sha)" }
-          Write-Host "Release run: $run"
-          gh run download $run --repo $env:GITHUB_REPOSITORY --name "deploy-msstore-$env:TAG" --dir msix
-          if ($LASTEXITCODE -ne 0) { throw "MSIX artifact deploy-msstore-$env:TAG is missing or expired" }
+          $runs = gh run list --repo $env:GITHUB_REPOSITORY --workflow release.yml --commit $sha `
+            --status completed --json databaseId --jq '.[].databaseId'
+          if (-not $runs) { throw "No completed release.yml run found for $env:TAG ($sha)" }
+          $found = $false
+          foreach ($run in $runs) {
+            Write-Host "Trying release run $run"
+            gh run download $run --repo $env:GITHUB_REPOSITORY --name "deploy-msstore-$env:TAG" --dir msix
+            if ($LASTEXITCODE -eq 0) { $found = $true; break }
+          }
+          if (-not $found) { throw "MSIX artifact deploy-msstore-$env:TAG is missing or expired" }
           $msix = Get-ChildItem msix -Filter *.msix | Select-Object -First 1
           if (-not $msix) { throw "No .msix in the artifact" }
           "MSIX=$($msix.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
