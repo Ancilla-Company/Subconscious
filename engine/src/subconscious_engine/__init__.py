@@ -1,6 +1,6 @@
 """ Subconscious engine package """
 
-__version__ = "v0.2.1"
+__version__ = "v0.2.2"
 
 from .host import EngineHost
 from .config import EngineConfig

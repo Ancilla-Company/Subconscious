@@ -1,7 +1,7 @@
 name: ui_gallery
 description: Windows-only review page that shows every shared UI kit component.
 publish_to: none
-version: 0.2.1
+version: 0.2.2
 resolution: workspace
 environment:
   sdk: '>=3.13.2 <4.0.0'
