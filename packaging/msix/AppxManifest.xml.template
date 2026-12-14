@@ -39,11 +39,13 @@
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
     </Application>
 
-    <!-- Terminal only: `subconscious` command (hidden from Start menu) -->
+    <!-- `subconscious` command. Never hide an Application from the app list (the AppListEntry
+         attribute set to none): the Microsoft Store rejects that as a "headless app" unless the
+         account holds Microsoft's HeadlessAppBypass waiver. This app is listed in Start and also
+         gets the terminal alias. -->
     <Application Id="EngineCli" Executable="engine\{{ENGINE_CLI_EXE}}" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Subconscious CLI" Description="Subconscious command line"
-        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
-        AppListEntry="none" />
+      <uap:VisualElements DisplayName="Subconscious CLI" Description="Subconscious command line (also available as `subconscious` in a terminal)"
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <uap3:Extension Category="windows.appExecutionAlias" Executable="engine\{{ENGINE_CLI_EXE}}" EntryPoint="Windows.FullTrustApplication">
           <uap3:AppExecutionAlias>
@@ -53,11 +55,10 @@
       </Extensions>
     </Application>
 
-    <!-- Terminal only: `subconscious-tui` command (hidden from Start menu) -->
+    <!-- Terminal UI: listed in Start, and available as `subconscious-tui` in a terminal. -->
     <Application Id="Tui" Executable="tui\tui.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Subconscious TUI" Description="Subconscious terminal UI"
-        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
-        AppListEntry="none" />
+      <uap:VisualElements DisplayName="Subconscious TUI" Description="Subconscious terminal UI (also available as `subconscious-tui` in a terminal)"
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <uap3:Extension Category="windows.appExecutionAlias" Executable="tui\tui.exe" EntryPoint="Windows.FullTrustApplication">
           <uap3:AppExecutionAlias>

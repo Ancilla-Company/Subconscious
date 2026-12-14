@@ -1,7 +1,7 @@
 name: tui_app
 description: Pure Dart terminal presentation for Subconscious.
 publish_to: none
-version: 0.1.0
+version: 0.2.1
 resolution: workspace
 
 environment:

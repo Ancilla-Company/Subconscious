@@ -85,13 +85,7 @@ The default must be plain string literals (adjacent literals are joined; no `$` 
 dart run tool/extract_strings.dart
 ```
 
-which rewrites `assets/locales/en.json` (and raises its `version` when texts changed). Then copy it into the engine, which serves it as `en.template.json`:
-
-```
-scripts/sync_locale_template.ps1
-```
-
-That copies `apps/unified_app/assets/locales/en.json` to `engine/src/subconscious_engine/locales/en.template.json`. The copy is packaged with the engine (`package-data` in `engine/pyproject.toml`, the data list in `packaging/engine/subconscious.spec`) and written to `<data folder>/locales/en.template.json` at every engine start. `tests/test_locales.py` fails while the two files differ. `test/localization_test.dart` fails if a key is used but missing from `en.json`, if the English differs, or if `en.json` has unused keys. `test/localization_guard_test.dart` counts the English literals still written straight into widgets and fails when a file gains one (baseline: `test/hardcoded_strings_baseline.json`; lower it with `UPDATE_BASELINE=1`).
+which rewrites `assets/locales/en.json` (and raises its `version` when texts changed) and copies it to the engine. You normally do not need to run it: **running the tests does it**. `test/localization_test.dart` regenerates `en.json` from the code and copies it to `engine/src/subconscious_engine/locales/en.template.json` before it checks anything (`syncTemplates` in `tool/extract_strings.dart`), and `tests/test_locales.py` refreshes the engine copy from the app's `en.json` before it runs. The engine copy is packaged with the engine (`package-data` in `engine/pyproject.toml`, the data list in `packaging/engine/subconscious.spec`) and written to `<data folder>/locales/en.template.json` at every engine start. After adding texts, run the Flutter test, commit the regenerated files, and the tests pass. A declaration the extractor cannot read (not a plain string literal) still fails the test. `test/localization_guard_test.dart` counts the English literals still written straight into widgets and fails when a file gains one (baseline: `test/hardcoded_strings_baseline.json`; lower it with `UPDATE_BASELINE=1`).
 
 Dropdowns that store a value (`Light`, `Left`) keep the English value and translate only what is shown (`AppDropdown.optionLabels`).
 

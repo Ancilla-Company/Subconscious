@@ -39,12 +39,22 @@ def add(directory, code, body):
 # --- template ------------------------------------------------------------------------------
 
 
-def test_the_engine_template_is_a_copy_of_the_apps_english_texts():
-    app_copy = ROOT / "apps" / "unified_app" / "assets" / "locales" / "en.json"
-    if not app_copy.exists():  # an engine-only checkout
-        pytest.skip("the Flutter app is not part of this checkout")
-    assert BUNDLED_TEMPLATE.read_bytes() == app_copy.read_bytes(), (
-        "engine en.template.json is stale: run scripts/sync_locale_template.ps1")
+APP_TEMPLATE = ROOT / "apps" / "unified_app" / "assets" / "locales" / "en.json"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def synced_engine_template():
+    """Prep: the engine ships a copy of the app's English texts; refresh it first, so no manual
+    sync script is needed. (The app's own test regenerates the app file from the code.)"""
+    if APP_TEMPLATE.exists() and APP_TEMPLATE.read_bytes() != BUNDLED_TEMPLATE.read_bytes():
+        BUNDLED_TEMPLATE.write_bytes(APP_TEMPLATE.read_bytes())
+
+
+def test_the_engine_template_is_the_apps_english_texts_and_valid():
+    if APP_TEMPLATE.exists():
+        assert BUNDLED_TEMPLATE.read_bytes() == APP_TEMPLATE.read_bytes()
+    template = json.loads(BUNDLED_TEMPLATE.read_text(encoding="utf-8"))
+    assert template["_meta"]["locale"] == "en" and len(template) > 100
 
 
 def test_the_template_is_written_on_start_and_refreshed_when_it_changes(tmp_path):

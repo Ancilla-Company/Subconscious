@@ -1,0 +1,42 @@
+# Headless Subconscious engine for an always-on remote agent.
+#
+# Build context is the engine/ directory:
+#   docker build -f packaging/docker/Dockerfile.engine -t subconscious-engine engine
+#
+# Run (the encryption key must be supplied; keep it in your secret store, not the image):
+#   docker run -d --name subconscious -p 51516:51516 -v subconscious-data:/data \
+#     -e SUBCONSCIOUS_FERNET_KEY=<url-safe base64 32 byte key> subconscious-engine
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYDANTIC_DISABLE_PLUGINS=1
+
+WORKDIR /src
+COPY pyproject.toml README.md ./
+COPY src ./src
+# Base dependencies only. No desktop control, meetings or OCR extras: a server has no screen.
+RUN pip install .
+
+# Runs as an unprivileged user. All state lives in /data (mount a volume there).
+RUN useradd --uid 10001 --create-home --home-dir /data subconscious
+USER subconscious
+WORKDIR /data
+
+ENV HOME=/data \
+    SUBCONSCIOUS_DATA_DIR=/data \
+    SUBCONSCIOUS_HEADLESS=true \
+    SUBCONSCIOUS_LAN_ENABLED=true \
+    SUBCONSCIOUS_PORT=51516
+
+VOLUME ["/data"]
+EXPOSE 51516
+
+# /api/v1/health is the one unauthenticated endpoint.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/api/v1/health' % os.environ['SUBCONSCIOUS_PORT'], timeout=4)"
+
+ENTRYPOINT ["subconscious"]
+CMD ["start", "--no-tray"]

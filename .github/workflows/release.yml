@@ -1,0 +1,278 @@
+name: Release
+
+# Build once, publish many.
+#   push -> main (a merged PR or a direct push): when the version in the root VERSION file has no
+#   release yet, build everything and create the GitHub Release `v<version>` with the assets.
+# Nothing here publishes to a store. Stores are promoted separately from the GitHub Release
+# (see docs/release-process.md).
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: "3.41.4"
+  PYTHON_VERSION: "3.12"
+  PYINSTALLER_VERSION: "6.16.0"
+
+jobs:
+  # ---------------------------------------------------------------- version
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release_exists: ${{ steps.v.outputs.release_exists }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION '$version' is not X.Y.Z"; exit 1; }
+
+          # Every file that carries a version (pubspecs, pyproject, manifest, engine __version__)
+          # must match VERSION. Fix a mismatch with: python scripts/set_version.py
+          python3 scripts/set_version.py --check
+
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then exists=true; else exists=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release_exists=$exists" >> "$GITHUB_OUTPUT"
+          echo "Version $version (tag $tag, already released: $exists)" >> "$GITHUB_STEP_SUMMARY"
+
+  # -------------------------------------------------------------- extension
+  extension:
+    name: Browser extension
+    needs: version
+    if: needs.version.outputs.release_exists == 'false'
+    if: needs.version.outputs.release_exists == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Build and zip the production extension
+        shell: pwsh
+        run: ./scripts/build_extension.ps1 -Zip
+
+      - name: Name the asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp build/extension/subconscious-extension-prod-${{ needs.version.outputs.version }}.zip \
+             out/subconscious-extension-${{ needs.version.outputs.tag }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-extension
+          path: out/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- windows
+  windows:
+    name: Windows (portable + MSIX)
+    needs: version
+    if: needs.version.outputs.release_exists == 'false'
+    if: needs.version.outputs.release_exists == 'false'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: engine/pyproject.toml
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Engine (PyInstaller)
+        shell: pwsh
+        run: |
+          python -m pip install "./engine[desktop,meetings,ocr]" "pyinstaller==$env:PYINSTALLER_VERSION"
+          python -m PyInstaller packaging/engine/subconscious.spec --noconfirm `
+            --distpath build/packaging/pyinstaller --workpath build/packaging/pyinstaller-work
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+
+      - name: GUI (Flutter Windows)
+        shell: pwsh
+        run: |
+          flutter pub get
+          Push-Location apps/unified_app
+          flutter build windows --release --build-name="${{ needs.version.outputs.version }}" --build-number="${{ github.run_number }}"
+          if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
+          Pop-Location
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $stage = 'stage/subconscious-windows-x64-portable'
+          New-Item -ItemType Directory -Force $stage, out | Out-Null
+          Copy-Item -Recurse apps/unified_app/build/windows/x64/runner/Release "$stage/gui"
+          Copy-Item -Recurse build/packaging/pyinstaller/engine "$stage/engine"
+          Compress-Archive -Path "$stage/*" -DestinationPath out/subconscious-windows-x64-portable.zip -Force
+
+      # Unsigned on purpose. Microsoft signs it when the Store ingests it; it is a deployment
+      # artifact for the Store workflow and is never attached to the GitHub Release.
+      - name: MSIX (unsigned, Store submission)
+        shell: pwsh
+        run: |
+          ./packaging/msix/build_msix.ps1 -Version "${{ needs.version.outputs.version }}.0" -SkipTui
+          New-Item -ItemType Directory -Force msix | Out-Null
+          Copy-Item "build/packaging/Subconscious-${{ needs.version.outputs.version }}.0.msix" `
+            "msix/subconscious-${{ needs.version.outputs.tag }}.msix"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-windows
+          path: out/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-msstore-${{ needs.version.outputs.tag }}
+          path: msix/*
+          if-no-files-found: error
+          retention-days: 90
+
+  # ------------------------------------------------------- linux and macOS
+  # Best effort: a failure here is reported but does not block the release, so the
+  # Windows and extension assets still ship. Remove `experimental` once these are stable.
+  unix:
+    name: ${{ matrix.name }}
+    needs: version
+    if: needs.version.outputs.release_exists == 'false'
+    if: needs.version.outputs.release_exists == 'false'
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-latest
+            platform: linux
+            asset: subconscious-linux-x64.tar.gz
+            experimental: true
+          - name: macOS arm64
+            os: macos-14
+            platform: macos
+            asset: subconscious-macos-arm64.tar.gz
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libasound2-dev libsecret-1-dev libayatana-appindicator3-dev libpulse-dev
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: engine/pyproject.toml
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Engine (PyInstaller)
+        run: |
+          python -m pip install "./engine[desktop]" "pyinstaller==${PYINSTALLER_VERSION}"
+          python -m PyInstaller packaging/engine/subconscious.spec --noconfirm \
+            --distpath build/packaging/pyinstaller --workpath build/packaging/pyinstaller-work
+
+      - name: GUI (Flutter)
+        run: |
+          flutter pub get
+          cd apps/unified_app
+          flutter build ${{ matrix.platform }} --release --build-name="${{ needs.version.outputs.version }}" --build-number="${{ github.run_number }}"
+
+      - name: Tarball
+        run: |
+          set -euo pipefail
+          stage="stage/subconscious-${{ matrix.platform }}"
+          mkdir -p "$stage" out
+          if [[ "${{ matrix.platform }}" == "linux" ]]; then
+            cp -R apps/unified_app/build/linux/x64/release/bundle "$stage/gui"
+          else
+            mkdir -p "$stage/gui"
+            cp -R apps/unified_app/build/macos/Build/Products/Release/*.app "$stage/gui/"
+          fi
+          cp -R build/packaging/pyinstaller/engine "$stage/engine"
+          tar -czf "out/${{ matrix.asset }}" -C stage "subconscious-${{ matrix.platform }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.platform }}
+          path: out/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- release
+  release:
+    name: GitHub Release
+    needs: [version, extension, windows, unix]
+    # Only when this version has not been released and the required builds passed.
+    if: >-
+      ${{ !cancelled()
+          && needs.version.outputs.release_exists == 'false'
+          && needs.extension.result == 'success'
+          && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release
+        run: |
+          set -euo pipefail
+          ls -l
+          sha256sum -- * > checksums.txt
+          cat checksums.txt
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          TARGET: ${{ github.sha }}
+        run: |
+          gh release create "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$TARGET" \
+            --title "Subconscious $TAG" \
+            --generate-notes

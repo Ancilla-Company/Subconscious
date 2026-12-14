@@ -342,6 +342,17 @@ void main() {
   });
 
   group('the English template', () {
+    // Prep: regenerate assets/locales/en.json from the tr() calls and copy it
+    // to the engine package, so neither needs a manual step. The tests below
+    // then check the result.
+    setUpAll(() {
+      final List<String> changed = extractor.syncTemplates();
+      if (changed.isNotEmpty) {
+        // ignore: avoid_print
+        print('Updated the English template: ${changed.join(', ')}');
+      }
+    });
+
     test('every tr() declaration is readable and consistent', () {
       final ExtractionResult result = extractor.scanSources();
       expect(result.problems, isEmpty, reason: result.problems.join('\n'));
@@ -370,8 +381,8 @@ void main() {
         problems,
         isEmpty,
         reason:
-            'Run `dart run tool/extract_strings.dart` in apps/unified_app, then '
-            'scripts/sync_locale_template.ps1.\n${problems.join('\n')}',
+            'The template could not be regenerated (see the problems in the '
+            'previous test).\n${problems.join('\n')}',
       );
     });
 

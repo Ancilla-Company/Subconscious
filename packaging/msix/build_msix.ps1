@@ -88,8 +88,13 @@ $manifest = $manifest.
   Replace('{{ENGINE_TRAY_EXE}}', $desktopExe).
   Replace('{{ENGINE_CLI_EXE}}', $cliExe)
 if ($SkipTui) {
-  $manifest = [regex]::Replace($manifest, '(?s)[ \t]*<!-- Terminal only: `subconscious-tui`.*?</Application>\s*', '')
+  $manifest = [regex]::Replace($manifest, '(?s)[ \t]*<!-- Terminal UI: listed in Start.*?</Application>\s*', '')
   if ($manifest -match 'tui\\tui.exe') { throw 'Failed to strip TUI from manifest' }
+}
+# The Microsoft Store rejects "headless" apps (AppListEntry="none") unless the account holds
+# Microsoft's HeadlessAppBypass waiver ("Package acceptance validation error ... headless app").
+if ($manifest -match 'AppListEntry\s*=\s*"none"') {
+  throw 'AppxManifest contains AppListEntry="none"; the Store rejects that without the HeadlessAppBypass waiver.'
 }
 Set-Content -Path (Join-Path $layout 'AppxManifest.xml') -Value $manifest -Encoding UTF8
 

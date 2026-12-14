@@ -1,7 +1,7 @@
 name: shared_ui_kit
 description: Shared Flutter design tokens, themes, and brand assets.
 publish_to: none
-version: 0.1.0
+version: 0.2.1
 resolution: workspace
 
 environment:

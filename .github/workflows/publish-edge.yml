@@ -1,0 +1,105 @@
+name: Publish to Microsoft Edge Add-ons
+
+# Promotes an existing GitHub Release to the Edge Add-ons store. Never rebuilds: it downloads
+# the extension zip that release.yml attached to the release. Safe to re-run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to publish, for example v0.1.0
+        required: true
+        type: string
+      submit:
+        description: Submit for certification after uploading (false leaves it as a draft)
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-edge
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    # Shared with publish-msstore.yml. Holds EDGE_CLIENT_ID, EDGE_API_KEY, EDGE_PRODUCT_ID.
+    environment: stores
+    env:
+      API: https://api.addons.microsoftedge.microsoft.com/v1/products/${{ secrets.EDGE_PRODUCT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.version }}
+    steps:
+      - name: Download the release asset
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like v1.2.3"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "subconscious-extension-${TAG}.zip" --dir dl
+          ls -l dl
+
+      - name: Verify the checksum
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt --dir dl
+          cd dl && grep " subconscious-extension-${TAG}.zip\$" checksums.txt | sha256sum -c -
+
+      - name: Upload the package as the draft
+        run: |
+          set -euo pipefail
+          headers=$(curl -sS -D - -o /dev/null -X POST "$API/submissions/draft/package" \
+            -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
+            -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}" \
+            -H "Content-Type: application/zip" \
+            --data-binary "@dl/subconscious-extension-${TAG}.zip")
+          echo "$headers" | head -1
+          echo "$headers" | head -1 | grep -q " 202" || { echo "::error::Upload was not accepted"; exit 1; }
+          op=$(echo "$headers" | awk -F': ' 'tolower($1)=="location"{print $2}' | tr -d '\r')
+          echo "UPLOAD_OP=$op" >> "$GITHUB_ENV"
+
+      - name: Wait for the upload to be processed
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            body=$(curl -sS "$API/submissions/draft/package/operations/$UPLOAD_OP" \
+              -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
+              -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}")
+            status=$(echo "$body" | jq -r .status)
+            echo "upload: $status"
+            case "$status" in
+              Succeeded) exit 0 ;;
+              Failed) echo "$body" | jq -r '.message, (.errors // [])'; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the upload"; exit 1
+
+      - name: Submit for certification
+        if: ${{ inputs.submit }}
+        run: |
+          set -euo pipefail
+          headers=$(curl -sS -D - -o /dev/null -X POST "$API/submissions" \
+            -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
+            -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}" \
+            -H "Content-Type: application/json" \
+            -d "{\"notes\":\"Release ${TAG}\"}")
+          echo "$headers" | head -1
+          echo "$headers" | head -1 | grep -q " 202" || { echo "::error::Submission was not accepted"; exit 1; }
+          op=$(echo "$headers" | awk -F': ' 'tolower($1)=="location"{print $2}' | tr -d '\r')
+          for i in $(seq 1 60); do
+            body=$(curl -sS "$API/submissions/operations/$op" \
+              -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
+              -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}")
+            status=$(echo "$body" | jq -r .status)
+            echo "submission: $status"
+            case "$status" in
+              Succeeded) echo "Edge ${TAG}: submitted for certification" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              Failed) echo "$body" | jq -r '.message, (.errors // [])'; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the submission"; exit 1

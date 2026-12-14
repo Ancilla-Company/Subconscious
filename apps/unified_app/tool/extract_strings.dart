@@ -99,6 +99,46 @@ int templateVersion(Map<String, Object?>? template) {
   return 1;
 }
 
+/// The engine's copy of the template, relative to `apps/unified_app`.
+const String engineTemplatePath =
+    '../../engine/src/subconscious_engine/locales/en.template.json';
+
+/// Brings `assets/locales/en.json` up to date with the `tr()` calls (raising
+/// its version when the texts changed) and copies it to the engine package.
+/// The localisation test runs this first, so the files never need a manual
+/// step. Returns what it changed, or an empty list. Declarations that cannot
+/// be read are left to the caller (they are in [ExtractionResult.problems]).
+List<String> syncTemplates([String root = '.']) {
+  final ExtractionResult result = scanSources(root);
+  final List<String> changed = <String>[];
+  if (result.problems.isNotEmpty) return changed;
+  final Map<String, Object?>? existing = readTemplate(root);
+  final int version = templateVersion(existing);
+  final Map<String, Object?> same = buildTemplate(result, version: version);
+  final bool upToDate =
+      existing != null && encodeTemplate(existing) == encodeTemplate(same);
+  if (!upToDate) {
+    final Map<String, Object?> next = buildTemplate(
+      result,
+      version: existing == null ? 1 : version + 1,
+    );
+    File('$root/$templatePath')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(encodeTemplate(next));
+    changed.add(templatePath);
+  }
+  final File source = File('$root/$templatePath');
+  final File engine = File('$root/$engineTemplatePath');
+  if (source.existsSync() && engine.parent.existsSync()) {
+    final String text = source.readAsStringSync();
+    if (!engine.existsSync() || engine.readAsStringSync() != text) {
+      engine.writeAsStringSync(text);
+      changed.add(engineTemplatePath);
+    }
+  }
+  return changed;
+}
+
 void main(List<String> arguments) {
   final bool check = arguments.contains('--check');
   final ExtractionResult result = scanSources();

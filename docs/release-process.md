@@ -4,39 +4,44 @@ Releases follow "build once, publish many". The GitHub Release is the canonical 
 promotion happens later, from that release, and never rebuilds.
 
 ```
-PR to main ──┐
-             ├─► release.yml
-merge to main┘     ├─ version      reads pubspec.yaml, checks all versions agree
-                   ├─ extension    subconscious-extension-vX.Y.Z.zip
-                   ├─ windows      portable zip + unsigned MSIX
-                   ├─ unix         linux-x64 / macos-arm64 tarballs (best effort)
-                   └─ release      checksums.txt + GitHub Release vX.Y.Z
-                                     │
-             promote independently ──┴─► publish-edge.yml (manual)
-                                         later: Chrome, Microsoft Store, ...
+push to main (merged PR or direct push)
+  └─► release.yml
+        ├─ version      reads VERSION, runs set_version.py --check, looks for tag vX.Y.Z
+        ├─ extension    subconscious-extension-vX.Y.Z.zip
+        ├─ windows      portable zip + unsigned MSIX
+        ├─ unix         linux-x64 / macos-arm64 tarballs (best effort)
+        └─ release      checksums.txt + GitHub Release vX.Y.Z
+              │
+  promote independently (manual, from the Actions tab, `gh`, or the API)
+              ├─► publish-edge.yml
+              ├─► publish-msstore.yml
+              └─► publish-docker.yml     later: Chrome, Play, ...
 ```
 
 ## Triggers
 
-Pull requests to `main` and pushes to `main` (merges) run the same workflow: build everything,
-then create release `v<version>` if it does not exist yet. A PR release is tagged at the PR head
-commit.
-
-Because the tag is created once, later pushes to the same PR (or the merge itself) with an
-unchanged version build but do not update the release. Bump the version to cut a new one.
-Pull requests from forks get a read-only token, so their release step fails by design.
+Only pushes to `main` run `release.yml`, which covers a merged pull request and a direct push.
+Unmerged pull requests do nothing. If the tag `v<version>` already exists, the version job
+reports it and every build and the release job are skipped, so ordinary merges cost nothing.
+Bump `VERSION` to cut a release.
 
 ## Versioning
 
-The version is `version:` in the root `pubspec.yaml` (`X.Y.Z`).
+The root `VERSION` file (`X.Y.Z`) is the single source of truth. To change it:
 
-These must equal the root version, or the `version` job fails the build:
+```shell
+python scripts/set_version.py 0.2.0   # writes VERSION and stamps every file below
+python scripts/set_version.py --check # exits 1 if anything disagrees (CI runs this)
+```
 
-- `apps/chromium_extension/manifest.json` (`version`)
-- `engine/pyproject.toml` (`version`)
-- `apps/unified_app/pubspec.yaml` (`version`, the part before `+`)
+The script (standard library only) stamps `pubspec.yaml`, every `apps/*/pubspec.yaml` (an existing
+`+build` suffix is kept), `engine/pyproject.toml`, `apps/chromium_extension/manifest.json` and the
+engine's `__version__` (written as `vX.Y.Z`, its existing format). Those files stay committed so a
+fresh checkout, `flutter run` and the Docker build (whose context is `engine/`) work without extra
+steps. Never edit them by hand.
 
-The MSIX uses `X.Y.Z.0`. The TUI is not built or shipped.
+Build numbers: CI passes `--build-name=<VERSION> --build-number=<run number>` to Flutter, so the
+store and OS build code increases on every run. The MSIX uses `X.Y.Z.0`. The TUI is not built or shipped.
 
 ## Artifacts
 

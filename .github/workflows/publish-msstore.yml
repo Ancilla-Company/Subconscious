@@ -1,0 +1,76 @@
+name: Publish to Microsoft Store
+
+# Promotes an existing release to the Microsoft Store. Never rebuilds: it takes the unsigned MSIX
+# that release.yml saved as the `deploy-msstore-<tag>` workflow artifact for that release.
+# Microsoft signs the package on ingestion; the unsigned MSIX is never linked to end users.
+# Workflow artifacts expire after 90 days, so promote within that window (or re-run release.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to publish, for example v0.1.0
+        required: true
+        type: string
+      submit:
+        description: Submit for certification (false only uploads the package to the draft submission)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-msstore
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.version }}
+    runs-on: windows-latest
+    # Shared with publish-edge.yml. Holds MSSTORE_TENANT_ID, MSSTORE_CLIENT_ID, MSSTORE_CLIENT_SECRET,
+    # MSSTORE_SELLER_ID and MSSTORE_PRODUCT_ID (plus the EDGE_* secrets used by the other workflow).
+    environment: stores
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.version }}
+    steps:
+      - name: Find the release build and download its MSIX
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "version must look like v1.2.3" }
+          # The release run is the successful release.yml run for the commit the tag points at.
+          $sha = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:TAG" --jq .sha
+          if ($LASTEXITCODE -ne 0) { throw "Release tag $env:TAG not found" }
+          $run = gh run list --repo $env:GITHUB_REPOSITORY --workflow release.yml --commit $sha `
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+          if (-not $run) { throw "No successful release.yml run found for $env:TAG ($sha)" }
+          Write-Host "Release run: $run"
+          gh run download $run --repo $env:GITHUB_REPOSITORY --name "deploy-msstore-$env:TAG" --dir msix
+          if ($LASTEXITCODE -ne 0) { throw "MSIX artifact deploy-msstore-$env:TAG is missing or expired" }
+          $msix = Get-ChildItem msix -Filter *.msix | Select-Object -First 1
+          if (-not $msix) { throw "No .msix in the artifact" }
+          "MSIX=$($msix.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $hash = (Get-FileHash $msix.FullName -Algorithm SHA256).Hash
+          "Microsoft Store $env:TAG`: $($msix.Name) sha256 $hash" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - uses: microsoft/setup-msstore-cli@v1
+
+      - name: Configure the Store credentials
+        shell: pwsh
+        run: |
+          msstore reconfigure --tenantId "${{ secrets.MSSTORE_TENANT_ID }}" `
+            --clientId "${{ secrets.MSSTORE_CLIENT_ID }}" `
+            --clientSecret "${{ secrets.MSSTORE_CLIENT_SECRET }}" `
+            --sellerId "${{ secrets.MSSTORE_SELLER_ID }}"
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed" }
+
+      - name: Upload to the Store
+        shell: pwsh
+        run: |
+          $args = @('publish', $env:MSIX, '--appId', '${{ secrets.MSSTORE_PRODUCT_ID }}')
+          if ('${{ inputs.submit }}' -ne 'true') { $args += '--noCommit' }
+          msstore @args
+          if ($LASTEXITCODE -ne 0) { throw "msstore publish failed" }

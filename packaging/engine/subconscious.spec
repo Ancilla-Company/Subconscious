@@ -19,7 +19,6 @@ for package in (
     "subconscious_engine",  # graphs/*.json and app_icon.ico
     "pydantic_ai",
     "pydantic_graph",
-    "sentence_transformers",
     "keyring",
     "pystray",
 ):
@@ -38,6 +37,15 @@ for package in ("aiortc", "aioice", "av", "pylibsrtp", "OpenSSL", "cffi", "crypt
     binaries += package_binaries
     hiddenimports += package_hidden
 hiddenimports += ["_cffi_backend", "subconscious_engine.hive.service"]
+# On-device speech-to-text: sherpa-onnx is imported lazily and ships its own native
+# libraries (onnxruntime, the recogniser), which PyInstaller cannot discover.
+try:
+    package_datas, package_binaries, package_hidden = collect_all("sherpa_onnx")
+    datas += package_datas
+    binaries += package_binaries
+    hiddenimports += package_hidden + ["sherpa_onnx"]
+except Exception:  # not installed: the engine reports local speech as unavailable
+    pass
 # The collect_all("subconscious_engine") above only finds data files when the engine is
 # pip-installed; Analysis(pathex=...) is applied later, so a source-tree build gets none
 # and the frozen app crashes on graphs/conscious.json. Bundle the package data straight
@@ -45,6 +53,9 @@ hiddenimports += ["_cffi_backend", "subconscious_engine.hive.service"]
 engine_pkg = engine_src / "subconscious_engine"
 for graph_file in sorted((engine_pkg / "graphs").glob("*.json")):
     datas.append((str(graph_file), "subconscious_engine/graphs"))
+for locale_file in sorted((engine_pkg / "locales").glob("*.json")):
+    datas.append((str(locale_file), "subconscious_engine/locales"))
+assert any(Path(src).name == "en.template.json" for src, _ in datas), "locales/en.template.json missing"
 for icon_file in sorted(engine_pkg.glob("*.ico")):
     datas.append((str(icon_file), "subconscious_engine"))
 assert any(Path(src).name == "conscious.json" for src, _ in datas), "graphs/conscious.json missing"
@@ -57,7 +68,7 @@ for package in ("genai_prices", "logfire", "mcp", "anyio"):
     binaries += package_binaries
     hiddenimports += package_hidden
 # Many libraries read their own version via importlib.metadata at import time.
-for distribution in ("pydantic-ai", "sentence-transformers", "keyring", "uvicorn", "mcp"):
+for distribution in ("pydantic-ai", "keyring", "uvicorn", "mcp"):
     datas += copy_metadata(distribution, recursive=True)
 hiddenimports += collect_submodules("uvicorn")
 # mcp.client.auth is the OAuth client (OAuthClientProvider) used by OAuth-protected remote tools;

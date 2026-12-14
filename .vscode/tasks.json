@@ -377,8 +377,32 @@
       "problemMatcher": [],
       "detail": "Unsigned package for Partner Center upload (Microsoft signs on ingestion). Identity values come from the build_msix.ps1 defaults (Partner Center)."
     }
+    {
+      "label": "Release: Bump version",
+      "type": "shell",
+      "command": "${command:python.interpreterPath}",
+      "args": ["scripts/set_version.py", "${input:releaseVersion}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "detail": "Writes VERSION file in root and stamps every pubspec, pyproject, manifest.json and the engine __version__. Commit the result."
+    },
+    {
+      "label": "Release: Check versions",
+      "type": "shell",
+      "command": "${command:python.interpreterPath}",
+      "args": ["scripts/set_version.py", "--check"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "detail": "Exits non-zero if any versioned file disagrees with VERSION (the same check CI runs)."
+    }
   ],
   "inputs": [
+    {
+      "id": "releaseVersion",
+      "type": "promptString",
+      "description": "New platform version (X.Y.Z)",
+      "default": "0.1.0"
+    },
     {
       "id": "msixVersion",
       "type": "promptString",
