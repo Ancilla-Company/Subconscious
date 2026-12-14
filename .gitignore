@@ -10,7 +10,7 @@ coverage/
 *.env
 .ruff_cache/
 secrets/
-scripts/
+# scripts/
 
 # Python engine
 __pycache__/
