@@ -57,7 +57,6 @@ jobs:
     name: Browser extension
     needs: version
     if: needs.version.outputs.release_exists == 'false'
-    if: needs.version.outputs.release_exists == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +91,6 @@ jobs:
   windows:
     name: Windows (portable + MSIX)
     needs: version
-    if: needs.version.outputs.release_exists == 'false'
     if: needs.version.outputs.release_exists == 'false'
     runs-on: windows-latest
     steps:
@@ -165,7 +163,6 @@ jobs:
   unix:
     name: ${{ matrix.name }}
     needs: version
-    if: needs.version.outputs.release_exists == 'false'
     if: needs.version.outputs.release_exists == 'false'
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental }}
