@@ -33,9 +33,16 @@ jobs:
     # Shared with publish-edge.yml. Holds MSSTORE_TENANT_ID, MSSTORE_CLIENT_ID, MSSTORE_CLIENT_SECRET,
     # MSSTORE_SELLER_ID and MSSTORE_PRODUCT_ID (plus the EDGE_* secrets used by the other workflow).
     environment: stores
+    # Secrets reach the scripts only as environment variables, never pasted into the script text:
+    # PowerShell would expand any `$` in a value (and it is a script-injection risk).
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.version }}
+      MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+      MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+      MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+      MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+      MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
     steps:
       - name: Find the release build and download its MSIX
         shell: pwsh
@@ -67,16 +74,16 @@ jobs:
       - name: Configure the Store credentials
         shell: pwsh
         run: |
-          msstore reconfigure --tenantId "${{ secrets.MSSTORE_TENANT_ID }}" `
-            --clientId "${{ secrets.MSSTORE_CLIENT_ID }}" `
-            --clientSecret "${{ secrets.MSSTORE_CLIENT_SECRET }}" `
-            --sellerId "${{ secrets.MSSTORE_SELLER_ID }}"
+          msstore reconfigure --tenantId $env:MSSTORE_TENANT_ID `
+            --clientId $env:MSSTORE_CLIENT_ID `
+            --clientSecret $env:MSSTORE_CLIENT_SECRET `
+            --sellerId $env:MSSTORE_SELLER_ID
           if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed" }
 
       - name: Upload to the Store
         shell: pwsh
         run: |
-          $args = @('publish', $env:MSIX, '--appId', '${{ secrets.MSSTORE_PRODUCT_ID }}')
+          $args = @('publish', $env:MSIX, '--appId', $env:MSSTORE_PRODUCT_ID)
           if ('${{ inputs.submit }}' -ne 'true') { $args += '--noCommit' }
           msstore @args
           if ($LASTEXITCODE -ne 0) { throw "msstore publish failed" }

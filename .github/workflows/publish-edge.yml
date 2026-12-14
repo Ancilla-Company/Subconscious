@@ -29,11 +29,26 @@ jobs:
     runs-on: ubuntu-latest
     # Shared with publish-msstore.yml. Holds EDGE_CLIENT_ID, EDGE_API_KEY, EDGE_PRODUCT_ID.
     environment: stores
+    # Secrets reach the scripts only as environment variables, never pasted into the script text:
+    # the API key can contain `$`, which bash would otherwise expand (and it is a script-injection risk).
     env:
       API: https://api.addons.microsoftedge.microsoft.com/v1/products/${{ secrets.EDGE_PRODUCT_ID }}
+      EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+      EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.version }}
     steps:
+      - name: Check the credentials are set
+        run: |
+          set -euo pipefail
+          # Reports only lengths, never values. A length off by one or two usually means a pasted
+          # space or newline.
+          [[ -n "$EDGE_API_KEY" ]] || { echo "::error::EDGE_API_KEY is empty"; exit 1; }
+          [[ -n "$EDGE_CLIENT_ID" ]] || { echo "::error::EDGE_CLIENT_ID is empty"; exit 1; }
+          [[ "$EDGE_API_KEY" == "${EDGE_API_KEY//[[:space:]]/}" ]] || echo "::warning::EDGE_API_KEY contains whitespace"
+          [[ "$EDGE_CLIENT_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || echo "::warning::EDGE_CLIENT_ID is not a GUID"
+          echo "API key length ${#EDGE_API_KEY}, client ID length ${#EDGE_CLIENT_ID}"
+
       - name: Download the release asset
         run: |
           set -euo pipefail
@@ -52,8 +67,8 @@ jobs:
         run: |
           set -euo pipefail
           headers=$(curl -sS -D - -o /dev/null -X POST "$API/submissions/draft/package" \
-            -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
-            -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}" \
+            -H "Authorization: ApiKey $EDGE_API_KEY" \
+            -H "X-ClientID: $EDGE_CLIENT_ID" \
             -H "Content-Type: application/zip" \
             --data-binary "@dl/subconscious-extension-${TAG}.zip")
           echo "$headers" | head -1
@@ -66,8 +81,8 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 60); do
             body=$(curl -sS "$API/submissions/draft/package/operations/$UPLOAD_OP" \
-              -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
-              -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}")
+              -H "Authorization: ApiKey $EDGE_API_KEY" \
+              -H "X-ClientID: $EDGE_CLIENT_ID")
             status=$(echo "$body" | jq -r .status)
             echo "upload: $status"
             case "$status" in
@@ -83,8 +98,8 @@ jobs:
         run: |
           set -euo pipefail
           headers=$(curl -sS -D - -o /dev/null -X POST "$API/submissions" \
-            -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
-            -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}" \
+            -H "Authorization: ApiKey $EDGE_API_KEY" \
+            -H "X-ClientID: $EDGE_CLIENT_ID" \
             -H "Content-Type: application/json" \
             -d "{\"notes\":\"Release ${TAG}\"}")
           echo "$headers" | head -1
@@ -92,8 +107,8 @@ jobs:
           op=$(echo "$headers" | awk -F': ' 'tolower($1)=="location"{print $2}' | tr -d '\r')
           for i in $(seq 1 60); do
             body=$(curl -sS "$API/submissions/operations/$op" \
-              -H "Authorization: ApiKey ${{ secrets.EDGE_API_KEY }}" \
-              -H "X-ClientID: ${{ secrets.EDGE_CLIENT_ID }}")
+              -H "Authorization: ApiKey $EDGE_API_KEY" \
+              -H "X-ClientID: $EDGE_CLIENT_ID")
             status=$(echo "$body" | jq -r .status)
             echo "submission: $status"
             case "$status" in
