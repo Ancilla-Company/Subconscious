@@ -209,8 +209,27 @@ if ($Package -or $Zip) {
     $version = $manifest.version
     $zipPath = Join-Path $pkgRoot ("subconscious-extension-$flavour-$version.zip")
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+
+    # The store packages must not contain the manifest "key": it only pins the extension id for
+    # unpacked loading, the stores assign their own id and reject a package that has one ("The
+    # manifest shouldn't contain the key field"). Strip it from a staging copy so the packaged
+    # folder (loaded unpacked) keeps its stable id.
+    $zipStage = Join-Path $pkgRoot "zip-stage-$flavour"
+    if (Test-Path $zipStage) { Remove-Item -Recurse -Force $zipStage }
+    Copy-Item -Recurse -Force $pkgDir $zipStage
+    $stageManifest = Join-Path $zipStage 'manifest.json'
+    $zipManifest = Get-Content -Raw $stageManifest | ConvertFrom-Json
+    if ($zipManifest.PSObject.Properties['key']) {
+      $zipManifest.PSObject.Properties.Remove('key')
+      Set-Content -NoNewline -Encoding utf8 $stageManifest ($zipManifest | ConvertTo-Json -Depth 20)
+    }
+    if ((Get-Content -Raw $stageManifest | ConvertFrom-Json).PSObject.Properties['key']) {
+      throw 'manifest.json in the store zip still has a "key" field'
+    }
+
     # Zip the folder contents (manifest.json at the archive root), as the Edge/Chrome galleries expect.
-    Compress-Archive -Path (Join-Path $pkgDir '*') -DestinationPath $zipPath -Force
+    Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zipPath -Force
+    Remove-Item -Recurse -Force $zipStage
     $zipSize = (Get-Item $zipPath).Length
     Write-Host ("Zipped $flavour extension -> $zipPath ({0:N1} MB)" -f ($zipSize / 1MB))
   }
