@@ -66,14 +66,22 @@ jobs:
       - name: Upload the package as the draft
         run: |
           set -euo pipefail
-          headers=$(curl -sS -D - -o /dev/null -X POST "$API/submissions/draft/package" \
+          # `Expect:` stops curl sending "Expect: 100-continue" for the large body, so the response
+          # holds only the final status. -w gives the final code; -D keeps headers for Location.
+          code=$(curl -sS -D headers.txt -o body.txt -w '%{http_code}' -X POST "$API/submissions/draft/package" \
             -H "Authorization: ApiKey $EDGE_API_KEY" \
             -H "X-ClientID: $EDGE_CLIENT_ID" \
             -H "Content-Type: application/zip" \
+            -H "Expect:" \
             --data-binary "@dl/subconscious-extension-${TAG}.zip")
-          echo "$headers" | head -1
-          echo "$headers" | head -1 | grep -q " 202" || { echo "::error::Upload was not accepted"; exit 1; }
-          op=$(echo "$headers" | awk -F': ' 'tolower($1)=="location"{print $2}' | tr -d '\r')
+          echo "upload request: HTTP $code"
+          if [[ "$code" != "202" ]]; then
+            grep -i '^HTTP/' headers.txt || true
+            cat body.txt || true
+            echo "::error::Upload was not accepted (HTTP $code)"; exit 1
+          fi
+          op=$(awk -F': ' 'tolower($1)=="location"{print $2}' headers.txt | tr -d '\r' | tail -1)
+          [[ -n "$op" ]] || { echo "::error::No operation ID in the Location header"; exit 1; }
           echo "UPLOAD_OP=$op" >> "$GITHUB_ENV"
 
       - name: Wait for the upload to be processed
@@ -97,14 +105,20 @@ jobs:
         if: ${{ inputs.submit }}
         run: |
           set -euo pipefail
-          headers=$(curl -sS -D - -o /dev/null -X POST "$API/submissions" \
+          code=$(curl -sS -D headers.txt -o body.txt -w '%{http_code}' -X POST "$API/submissions" \
             -H "Authorization: ApiKey $EDGE_API_KEY" \
             -H "X-ClientID: $EDGE_CLIENT_ID" \
             -H "Content-Type: application/json" \
+            -H "Expect:" \
             -d "{\"notes\":\"Release ${TAG}\"}")
-          echo "$headers" | head -1
-          echo "$headers" | head -1 | grep -q " 202" || { echo "::error::Submission was not accepted"; exit 1; }
-          op=$(echo "$headers" | awk -F': ' 'tolower($1)=="location"{print $2}' | tr -d '\r')
+          echo "submit request: HTTP $code"
+          if [[ "$code" != "202" ]]; then
+            grep -i '^HTTP/' headers.txt || true
+            cat body.txt || true
+            echo "::error::Submission was not accepted (HTTP $code)"; exit 1
+          fi
+          op=$(awk -F': ' 'tolower($1)=="location"{print $2}' headers.txt | tr -d '\r' | tail -1)
+          [[ -n "$op" ]] || { echo "::error::No operation ID in the Location header"; exit 1; }
           for i in $(seq 1 60); do
             body=$(curl -sS "$API/submissions/operations/$op" \
               -H "Authorization: ApiKey $EDGE_API_KEY" \
