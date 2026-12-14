@@ -18,9 +18,9 @@ permissions:
   contents: read
 
 env:
-  FLUTTER_VERSION: "3.41.4"
+  FLUTTER_VERSION: "3.47.2"
   PYTHON_VERSION: "3.12"
-  PYINSTALLER_VERSION: "6.16.0"
+  PYINSTALLER_VERSION: "6.19.0"
 
 jobs:
   # ---------------------------------------------------------------- version
@@ -111,7 +111,8 @@ jobs:
       - name: Engine (PyInstaller)
         shell: pwsh
         run: |
-          python -m pip install "./engine[desktop,meetings,ocr]" "pyinstaller==$env:PYINSTALLER_VERSION"
+          # mcp[cli] only adds typer: PyInstaller's collect_all("mcp") imports mcp.cli, which exits without it.
+          python -m pip install "./engine[desktop,meetings,ocr]" "mcp[cli]==1.26.0" "pyinstaller==$env:PYINSTALLER_VERSION"
           python -m PyInstaller packaging/engine/subconscious.spec --noconfirm `
             --distpath build/packaging/pyinstaller --workpath build/packaging/pyinstaller-work
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
@@ -188,7 +189,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-            libasound2-dev libsecret-1-dev libayatana-appindicator3-dev libpulse-dev
+            libasound2-dev libsecret-1-dev libayatana-appindicator3-dev libpulse-dev xvfb
 
       - uses: actions/setup-python@v5
         with:
@@ -204,8 +205,12 @@ jobs:
 
       - name: Engine (PyInstaller)
         run: |
-          python -m pip install "./engine[desktop]" "pyinstaller==${PYINSTALLER_VERSION}"
-          python -m PyInstaller packaging/engine/subconscious.spec --noconfirm \
+          # mcp[cli] only adds typer: PyInstaller's collect_all("mcp") imports mcp.cli, which exits without it.
+          python -m pip install "./engine[desktop,meetings,ocr]" "mcp[cli]==1.26.0" "pyinstaller==${PYINSTALLER_VERSION}"
+          # Linux needs a virtual display: collect_all("pystray") imports the X11 backend.
+          runner=""
+          if [[ "${{ matrix.platform }}" == "linux" ]]; then runner="xvfb-run -a"; fi
+          $runner python -m PyInstaller packaging/engine/subconscious.spec --noconfirm \
             --distpath build/packaging/pyinstaller --workpath build/packaging/pyinstaller-work
 
       - name: GUI (Flutter)
